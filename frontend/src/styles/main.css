@@ -15,7 +15,35 @@
   --font-family: 'Inter', system-ui, -apple-system, sans-serif;
   --font-mono: 'Cascadia Code', 'Fira Code', 'JetBrains Mono', Consolas, monospace;
   --sidebar-width: 270px;
+  --theme-ink: rgba(241, 245, 249, 0.9);
+  --theme-ink-muted: rgba(241, 245, 249, 0.5);
+  --theme-panel: rgba(15, 15, 18, 0.6);
+  --theme-bg: linear-gradient(180deg, #08080c 0%, #080809 40%, #0a0810 70%, #08080c 100%);
 }
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --theme-ink: #1e293b;
+  --theme-ink-muted: #64748b;
+  --theme-panel: rgba(255, 255, 255, 0.8);
+  --theme-bg: linear-gradient(180deg, #f8fafc 0%, #f1f5f9 50%, #eef2ff 100%);
+}
+
+:root[data-theme="light"] body {
+  color: var(--theme-ink);
+  background: var(--theme-bg);
+}
+
+:root[data-theme="light"] .glass {
+  background: var(--theme-panel);
+  border-color: rgba(15, 23, 42, 0.1);
+}
+
+:root[data-theme="light"] [class*="text-white/"] {
+  color: var(--theme-ink-muted);
+}
+
+:root.compact-mode .message-bubble { padding: 8px 12px; }
 
 /* Accent-based utility classes — text uses safe variant for contrast */
 .accent-text { color: rgba(var(--accent-safe-rgb), 1); }
@@ -759,12 +787,13 @@
     padding: 12px 18px;
     font-size: 14px;
     line-height: 1.65;
-    white-space: pre-wrap;
+    white-space: normal;
     word-break: break-word;
     position: relative;
   }
 
   .message-bubble.user {
+    white-space: pre-wrap;
     background: linear-gradient(135deg, rgba(var(--accent-safe-rgb), 0.25), rgba(var(--accent-safe-rgb), 0.10));
     backdrop-filter: blur(8px);
     -webkit-backdrop-filter: blur(8px);
@@ -1031,6 +1060,17 @@
     background: rgba(var(--accent-safe-rgb), 0.08);
     color: rgba(255, 255, 255, 0.85);
     border-color: rgba(var(--accent-safe-rgb), 0.15);
+  }
+  .session-rename-input {
+    flex: 1;
+    min-width: 0;
+    background: rgba(var(--accent-safe-rgb), 0.1);
+    border: 1px solid rgba(var(--accent-safe-rgb), 0.5);
+    border-radius: 4px;
+    color: inherit;
+    font-size: inherit;
+    padding: 2px 6px;
+    outline: none;
   }
 
   .session-item .hover-actions {

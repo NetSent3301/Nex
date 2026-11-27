@@ -83,6 +83,10 @@ def _reachable(url: str, timeout: float = 3.0) -> bool:
 
 
 def _resolve_base_url(name: str) -> str:
+    if name == "ollama":
+        from llm.ollama_provider import get_ollama_base_url
+
+        return get_ollama_base_url()
     info = PROVIDERS[name]
     env = os.getenv(info["base_url_env"], "").strip() if info.get("base_url_env") else ""
     return env.rstrip("/") or info.get("default_base_url", "")
@@ -205,7 +209,7 @@ def connect_provider(
         raise ValueError(
             f"Provider '{name}' desconocido. Disponibles: {', '.join(list_providers())}"
         )
-    from storage.settings import get_settings, save_api_keys, save_env_var, update_settings
+    from storage.settings import save_api_keys, save_env_var, update_settings
 
     info = PROVIDERS[name]
     steps: list[str] = []
@@ -251,7 +255,7 @@ def connect_provider(
             model = info["default_model"]
         elif name == "ollama":
             models = _ollama_models(resolved_url)
-            model = models[0] if models else get_settings().get("model", "")
+            model = models[0] if models else ""
         else:
             model = info["default_model"]
 

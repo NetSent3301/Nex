@@ -12,7 +12,10 @@ from llm.provider import LLMProvider
 
 load_dotenv(os.path.join(os.path.dirname(os.path.dirname(__file__)), ".env"))
 
-system_prompt = build_system_prompt()
+
+def get_system_prompt() -> str:
+    """Construye el prompt bajo demanda para que la fecha nunca quede congelada."""
+    return build_system_prompt()
 
 
 class GeminiProvider(LLMProvider):
@@ -106,7 +109,7 @@ class GeminiProvider(LLMProvider):
 
     async def generate(self, messages: list[dict] | str, tools: list[dict] | None = None):
         config_args = {
-            "system_instruction": system_prompt,
+            "system_instruction": get_system_prompt(),
             "temperature": 0.2,
         }
         if tools:
@@ -124,7 +127,7 @@ class GeminiProvider(LLMProvider):
         return self._call_with_retry(call)
 
     def generate_sync(self, message: str) -> str:
-        config = types.GenerateContentConfig(system_instruction=system_prompt)
+        config = types.GenerateContentConfig(system_instruction=get_system_prompt())
 
         def call():
             return self.client.models.generate_content(
@@ -139,7 +142,7 @@ class GeminiProvider(LLMProvider):
     def generate_with_image(self, prompt: str, image_base64: str, mime_type: str = "image/png") -> str:
         import base64
         img_bytes = base64.b64decode(image_base64)
-        config = types.GenerateContentConfig(system_instruction=system_prompt)
+        config = types.GenerateContentConfig(system_instruction=get_system_prompt())
 
         def call():
             return self.client.models.generate_content(

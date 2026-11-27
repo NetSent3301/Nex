@@ -252,18 +252,18 @@ class SubdomainEnumTool(Tool):
         return names
 
 
-TECH_SIGNATURES: dict[str, list[str]] = {
-    "nginx": ["nginx"],
-    "apache": ["apache"],
-    "microsoft-iis": ["microsoft-iis", "iis/"],
-    "cloudflare": ["cloudflare"],
-    "openresty": ["openresty"],
-    "php": ["php/", "x-powered-by: php"],
-    "asp.net": ["x-aspnet-version"],
-    "wordpress": ["x-powered-by: wordpress", "wp-content"],
-    "drupal": ["x-drupal-cache", "x-generator: drupal"],
-    "github-pages": ["x-github-request-id"],
-    "laravel": ["laravel"],
+TECH_SIGNATURES: dict[str, dict[str, list[str]]] = {
+    "nginx": {"headers": ["server: nginx"]},
+    "apache": {"headers": ["server: apache"]},
+    "microsoft-iis": {"headers": ["server: microsoft-iis", "server: iis/"]},
+    "cloudflare": {"headers": ["server: cloudflare", "cf-ray:"]},
+    "openresty": {"headers": ["server: openresty"]},
+    "php": {"headers": ["x-powered-by: php"], "body": ["php/"]},
+    "asp.net": {"headers": ["x-aspnet-version", "x-powered-by: asp.net"]},
+    "wordpress": {"headers": ["x-powered-by: wordpress", "link: <http", "wp-slimstat"]},
+    "drupal": {"headers": ["x-drupal-cache", "x-generator: drupal"]},
+    "github-pages": {"headers": ["x-github-request-id"]},
+    "laravel": {"headers": ["x-powered-by: laravel", "set-cookie: laravel_session"]},
 }
 
 
@@ -303,9 +303,13 @@ class HttpFingerprintTool(Tool):
         except Exception as e:
             return {"success": False, "url": url, "error": str(e)}
 
-        haystack = " ".join(headers.values()).lower()
-        haystack += " " + body.decode("utf-8", "ignore").lower()
-        technologies = sorted(name for name, needles in TECH_SIGNATURES.items() if any(n in haystack for n in needles))
+        header_haystack = "\n".join(f"{k}: {v}" for k, v in headers.items()).lower()
+        body_haystack = body.decode("utf-8", "ignore").lower()
+        technologies = sorted(
+            name for name, signals in TECH_SIGNATURES.items()
+            if any(n in header_haystack for n in signals.get("headers", []))
+            or any(n in body_haystack for n in signals.get("body", []))
+        )
 
         return {
             "success": True,
@@ -339,50 +343,81 @@ class TlsProbeTool(Tool):
         port = int(kwargs.get("port", 443))
         timeout = float(kwargs.get("timeout", 10))
 
-        context = ssl.create_default_context()
-        context.check_hostname = False
-        context.verify_mode = ssl.CERT_NONE
-
+        verified = False
+        cert_der: bytes | None = None
+        tls_version = ""
         try:
+            context = ssl.create_default_context()
             with socket.create_connection((host, port), timeout=timeout) as raw:
                 with context.wrap_socket(raw, server_hostname=host) as tls:
-                    cert = tls.getpeercert()
-                    tls_version = tls.version()
+                    cert_der = tls.getpeercert(binary_form=True)
+                    tls_version = tls.version() or ""
+                    verified = True
+        except ssl.SSLCertVerificationError:
+            # Con CERT_NONE, getpeercert() devuelve {}; reintentamos sin verificar
+            # y decodificamos el DER para seguir reportando el certificado.
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+            context.check_hostname = False
+            context.verify_mode = ssl.CERT_NONE
+            try:
+                with socket.create_connection((host, port), timeout=timeout) as raw:
+                    with context.wrap_socket(raw, server_hostname=host) as tls:
+                        cert_der = tls.getpeercert(binary_form=True)
+                        tls_version = tls.version() or ""
+            except Exception as e:
+                return {"success": False, "host": host, "port": port, "error": str(e)}
         except Exception as e:
             return {"success": False, "host": host, "port": port, "error": str(e)}
 
-        if not cert:
+        if not cert_der:
             return {
                 "success": True,
                 "host": host,
                 "port": port,
                 "tls_version": tls_version,
+                "verified": verified,
                 "certificate": None,
                 "note": "Certificate not available (self-signed or unusual setup).",
             }
 
-        def _fmt_date(raw: str) -> str:
-            try:
-                return datetime.datetime.strptime(raw, "%b %d %H:%M:%S %Y %Z").isoformat()
-            except Exception:
-                return raw
+        try:
+            from cryptography import x509
 
-        subject = {k: v for k, v in (x[0] for x in cert.get("subject", ()))}
-        issuer = {k: v for k, v in (x[0] for x in cert.get("issuer", ()))}
-        sans = [f"{kind}:{value}" for kind, value in cert.get("subjectAltName", ())]
+            cert = x509.load_der_x509_certificate(cert_der)
+        except Exception as e:
+            return {"success": False, "host": host, "port": port, "error": f"Invalid certificate: {e}"}
+
+        def _name(name: x509.Name) -> dict[str, str]:
+            return {attr.oid._name or attr.oid.dotted_string: str(attr.value) for attr in name}
+
+        sans: list[str] = []
+        try:
+            ext = cert.extensions.get_extension_for_class(x509.SubjectAlternativeName)
+            for kind, values in (
+                ("DNS", ext.value.get_values_for_type(x509.DNSName)),
+                ("IP", ext.value.get_values_for_type(x509.IPAddress)),
+                ("EMAIL", ext.value.get_values_for_type(x509.RFC822Name)),
+            ):
+                sans.extend(f"{kind}:{value}" for value in values)
+        except x509.ExtensionNotFound:
+            pass
+
+        valid_from = getattr(cert, "not_valid_before_utc", None) or cert.not_valid_before
+        valid_to = getattr(cert, "not_valid_after_utc", None) or cert.not_valid_after
 
         return {
             "success": True,
             "host": host,
             "port": port,
             "tls_version": tls_version,
+            "verified": verified,
             "certificate": {
-                "subject": subject,
-                "issuer": issuer,
-                "valid_from": _fmt_date(cert.get("notBefore", "")),
-                "valid_to": _fmt_date(cert.get("notAfter", "")),
+                "subject": _name(cert.subject),
+                "issuer": _name(cert.issuer),
+                "valid_from": valid_from.isoformat(),
+                "valid_to": valid_to.isoformat(),
                 "san": sans,
-                "serial": cert.get("serialNumber", ""),
+                "serial": format(cert.serial_number, "x"),
             },
         }
 

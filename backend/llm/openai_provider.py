@@ -6,10 +6,11 @@ import httpx
 
 from llm.provider import LLMProvider
 from llm.utils import (
+    async_post_json,
+    build_genai_response,
     convert_content_to_openai_messages,
     convert_tools_to_openai,
     get_temperature,
-    async_post_json,
 )
 
 
@@ -52,8 +53,10 @@ class OpenAIProvider(LLMProvider):
         }
 
         if tools:
-            body["tools"] = tools
-            body["tool_choice"] = "auto"
+            converted = convert_tools_to_openai(tools)
+            if converted:
+                body["tools"] = converted
+                body["tool_choice"] = "auto"
 
         result = await self._post(body)
         return self._parse_response(result)
@@ -88,30 +91,18 @@ class OpenAIProvider(LLMProvider):
             raise RuntimeError(f"OpenAI request failed: {e}")
 
     def _parse_response(self, result: dict) -> Any:
-        class ResponseWrapper:
-            def __init__(self, data: dict):
-                self._data = data
-                self.text = data["choices"][0]["message"]["content"] or ""
-                message = data["choices"][0]["message"]
-
-                tool_calls_raw = message.get("tool_calls", []) or []
-                self.function_calls = []
-                for tc in tool_calls_raw:
-                    fn = tc.get("function", {})
-                    fc = type('FunctionCall', (), {
-                        'name': fn.get("name", ""),
-                        'args': json.loads(fn.get("arguments", "{}")),
-                    })()
-                    self.function_calls.append(fc)
-
-                self.candidates = [type('Candidate', (), {
-                    'content': type('Content', (), {
-                        'role': 'assistant',
-                        'parts': [],
-                    })(),
-                })()]
-
-        return ResponseWrapper(result)
+        message = result["choices"][0]["message"]
+        text = message.get("content") or ""
+        calls = []
+        for tc in message.get("tool_calls", []) or []:
+            fn = tc.get("function", {})
+            raw = fn.get("arguments", "{}")
+            try:
+                args = json.loads(raw) if isinstance(raw, str) else (raw or {})
+            except (ValueError, TypeError):
+                args = {}
+            calls.append((fn.get("name", ""), args))
+        return build_genai_response(text, calls)
 
     def generate_content(self, contents: list = None, config=None):
         system_instruction = None

@@ -100,7 +100,13 @@ def update_settings(updates: dict) -> dict:
         "explain_mode", "scan_allowlist",
     }
     for key, value in updates.items():
-        if key in allowed and value is not None:
+        if key not in allowed or value is None:
+            continue
+        if key == "custom_api_urls" and isinstance(value, dict):
+            merged = dict(data.get("custom_api_urls") or {})
+            merged.update(value)
+            data[key] = merged
+        else:
             data[key] = value
     _save_all(data)
     return get_settings()

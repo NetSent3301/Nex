@@ -4,6 +4,8 @@ Se exponen como CRUD sobre `storage.settings` (backend/.nex_settings.json),
 incluyendo importación/exportación/reset y guardado de API keys.
 """
 
+import time
+
 from fastapi import APIRouter, HTTPException
 
 from api.schemas import (
@@ -22,6 +24,32 @@ from storage.settings import (
 
 router = APIRouter()
 
+_PROVIDER_INFO_TTL = 5.0
+_provider_info_cache: tuple[float, list[dict]] | None = None
+
+
+def _get_provider_info() -> list[dict]:
+    """Información de providers con cache corta: crear el manager lanza sondeos locales."""
+    global _provider_info_cache
+    now = time.monotonic()
+    if _provider_info_cache and now - _provider_info_cache[0] < _PROVIDER_INFO_TTL:
+        return [dict(p) for p in _provider_info_cache[1]]
+
+    from llm.ollama_provider import detect_ollama_models, is_ollama_running
+
+    manager = create_default_manager()
+    providers = manager.get_provider_info()
+    ollama_models = detect_ollama_models()
+    ollama_entry = next((p for p in providers if p["name"] == "ollama"), None)
+    if ollama_entry is not None:
+        ollama_entry["models"] = ollama_models
+    elif ollama_models or is_ollama_running():
+        providers.append({"name": "ollama", "models": ollama_models, "configured": True})
+
+    _provider_info_cache = (now, [dict(p) for p in providers])
+    return [dict(p) for p in providers]
+
+
 _SETTINGS_FIELDS = [
     "provider", "model", "temperature", "max_tokens", "top_p",
     "interface_radius", "theme", "language", "font_size",
@@ -33,6 +61,7 @@ _SETTINGS_FIELDS = [
     "auto_save_interval",
     "accent_color", "font_family", "sidebar_visible",
     "auto_title", "confirm_delete", "sidebar_width",
+    "explain_mode", "scan_allowlist",
 ]
 
 _IMPORT_ALLOWED_KEYS = {
@@ -43,7 +72,7 @@ _IMPORT_ALLOWED_KEYS = {
     "custom_api_urls", "system_prompt", "max_tool_calls",
     "max_sessions", "context_size", "timeout", "auto_save_interval",
     "accent_color", "font_family", "sidebar_visible", "auto_title",
-    "confirm_delete", "sidebar_width",
+    "confirm_delete", "sidebar_width", "explain_mode", "scan_allowlist",
 }
 
 
@@ -55,18 +84,7 @@ async def get_workspace() -> WorkspaceResponse:
 
 @router.get("/api/v1/settings", response_model=SettingsResponse)
 async def get_settings_endpoint() -> SettingsResponse:
-    manager = create_default_manager()
-    providers = manager.get_provider_info()
-
-    from llm.ollama_provider import detect_ollama_models, is_ollama_running
-
-    ollama_models = detect_ollama_models()
-    if ollama_models or is_ollama_running():
-        providers.append({
-            "name": "ollama",
-            "models": ollama_models,
-            "configured": True,
-        })
+    providers = _get_provider_info()
 
     settings = get_settings()
     return SettingsResponse(
@@ -95,6 +113,14 @@ async def get_settings_endpoint() -> SettingsResponse:
         context_size=settings.get("context_size", 32),
         timeout=settings.get("timeout", 60),
         auto_save_interval=settings.get("auto_save_interval", 60),
+        sidebar_width=settings.get("sidebar_width", 270),
+        accent_color=settings.get("accent_color", "#6366f1"),
+        font_family=settings.get("font_family", "'Inter', system-ui, -apple-system, sans-serif"),
+        sidebar_visible=settings.get("sidebar_visible", True),
+        auto_title=settings.get("auto_title", True),
+        confirm_delete=settings.get("confirm_delete", True),
+        explain_mode=settings.get("explain_mode", True),
+        scan_allowlist=settings.get("scan_allowlist", "127.0.0.1"),
     )
 
 

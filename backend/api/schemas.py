@@ -64,6 +64,8 @@ class SettingsResponse(BaseModel):
     sidebar_visible: bool = Field(True, description="Visibilidad de la barra lateral")
     auto_title: bool = Field(True, description="Generar título automático de sesión")
     confirm_delete: bool = Field(True, description="Confirmar antes de eliminar sesión")
+    explain_mode: bool = Field(True, description="Explicar por qué se usa cada herramienta")
+    scan_allowlist: str = Field("127.0.0.1", description="Redes autorizadas para port_scan")
 
 
 class SettingsUpdateRequest(BaseModel):
@@ -96,6 +98,9 @@ class SettingsUpdateRequest(BaseModel):
     sidebar_visible: bool | None = Field(None, description="Visibilidad de la barra lateral")
     auto_title: bool | None = Field(None, description="Generar título automático de sesión")
     confirm_delete: bool | None = Field(None, description="Confirmar antes de eliminar sesión")
+    sidebar_width: int | None = Field(None, description="Ancho de la barra lateral")
+    explain_mode: bool | None = Field(None, description="Modo explicador")
+    scan_allowlist: str | None = Field(None, description="Redes autorizadas para port_scan")
 
 
 class OllamaModelsResponse(BaseModel):

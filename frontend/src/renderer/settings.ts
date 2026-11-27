@@ -1,10 +1,75 @@
 import type { ProviderInfo } from "../types";
 import type { Locale } from "../i18n/locales";
 import { t, setLocale, applyTranslationsToDOM } from "../i18n/index";
-import { API_BASE, apiGet, apiPost } from "./api";
+import { API_BASE, apiFetch, apiGet, apiPost } from "./api";
 import { $, setSelect, setInput, setCheck } from "./ui";
+import { resetSessions } from "./sessions";
 
 let currentProviders: ProviderInfo[] = [];
+
+const VISUAL_KEYS = [
+  "theme", "accent_color", "font_family", "interface_radius",
+  "sidebar_width", "sidebar_visible", "font_size", "compact_mode",
+] as const;
+
+const VISUAL_DEFAULTS: Record<string, any> = {
+  theme: "dark",
+  accent_color: "#6366f1",
+  font_family: "'Inter', system-ui, -apple-system, sans-serif",
+  interface_radius: 12,
+  sidebar_width: 270,
+  sidebar_visible: true,
+  font_size: 14,
+  compact_mode: false,
+};
+
+let systemThemeQuery: MediaQueryList | null = null;
+
+export function applyTheme(theme: string): void {
+  const resolved = theme === "system"
+    ? (window.matchMedia?.("(prefers-color-scheme: light)").matches ? "light" : "dark")
+    : theme;
+  document.documentElement.dataset.theme = resolved;
+  if (theme === "system" && !systemThemeQuery && window.matchMedia) {
+    systemThemeQuery = window.matchMedia("(prefers-color-scheme: light)");
+    systemThemeQuery.addEventListener("change", () => applyTheme("system"));
+  }
+}
+
+export function applyVisualSettings(values?: Record<string, any>): void {
+  const cached: Record<string, any> = { ...VISUAL_DEFAULTS };
+  for (const key of VISUAL_KEYS) {
+    const raw = localStorage.getItem(`nex_setting_${key}`);
+    if (raw !== null) {
+      try { cached[key] = JSON.parse(raw); } catch { /* valor inválido */ }
+    }
+  }
+  const cfg = { ...cached, ...(values || {}) };
+
+  applyTheme(String(cfg.theme || "dark"));
+  if (cfg.accent_color && /^#[0-9a-fA-F]{6}$/.test(String(cfg.accent_color))) {
+    applyAccentColor(String(cfg.accent_color));
+  }
+  if (cfg.font_family) {
+    document.documentElement.style.setProperty("--font-family", String(cfg.font_family));
+    document.body.style.fontFamily = String(cfg.font_family);
+  }
+  if (cfg.interface_radius != null) {
+    document.documentElement.style.setProperty("--interface-radius", `${cfg.interface_radius}px`);
+  }
+  if (cfg.sidebar_width != null) {
+    document.documentElement.style.setProperty("--sidebar-width", `${cfg.sidebar_width}px`);
+  }
+  const sidebar = document.getElementById("sidebar");
+  const handle = document.getElementById("sidebar-drag-handle");
+  const visible = cfg.sidebar_visible !== false;
+  if (sidebar) sidebar.style.display = visible ? "" : "none";
+  if (handle) handle.style.display = visible ? "" : "none";
+  if (cfg.font_size != null) {
+    document.documentElement.style.setProperty("--base-font-size", `${cfg.font_size}px`);
+  }
+  document.documentElement.classList.toggle("compact-mode", cfg.compact_mode === true);
+}
 
 export function initSettings(): void {
   const settingsTrigger = $<HTMLButtonElement>("settings-trigger");
@@ -213,7 +278,7 @@ export function initSettings(): void {
 
   document.getElementById("export-settings-btn")?.addEventListener("click", async () => {
     try {
-      const res = await fetch(`${API_BASE}/api/v1/settings/export`);
+      const res = await apiFetch(`${API_BASE}/api/v1/settings/export`);
       const data = await res.json();
       const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
       const url = URL.createObjectURL(blob);
@@ -231,7 +296,7 @@ export function initSettings(): void {
     try {
       const text = await input.files[0].text();
       const data = JSON.parse(text);
-      await fetch(`${API_BASE}/api/v1/settings/import`, {
+      await apiFetch(`${API_BASE}/api/v1/settings/import`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(data),
@@ -243,13 +308,15 @@ export function initSettings(): void {
   document.getElementById("clear-history-btn")?.addEventListener("click", async () => {
     if (!confirm(t("settings.dataTab.clearHistoryConfirm", "Clear all chat history? This action cannot be undone."))) return;
     try {
-      await fetch(`${API_BASE}/api/v1/clear-history`, { method: "POST" });
+      await apiFetch(`${API_BASE}/api/v1/clear-history`, { method: "POST" });
+      localStorage.removeItem("nex_sessions");
+      resetSessions();
     } catch {}
   });
   document.getElementById("reset-settings-btn")?.addEventListener("click", async () => {
     if (!confirm(t("settings.dataTab.resetSettingsConfirm", "Reset all settings to defaults?"))) return;
     try {
-      await fetch(`${API_BASE}/api/v1/settings/reset`, { method: "POST" });
+      await apiFetch(`${API_BASE}/api/v1/settings/reset`, { method: "POST" });
       localStorage.removeItem("nex_interface_radius");
       document.documentElement.style.setProperty("--interface-radius", "12px");
       radiusSlider.value = "12";
@@ -270,6 +337,7 @@ async function loadAllSettings(): Promise<void> {
 }
 
 function applySettingsToUI(data: any): void {
+  applyVisualSettings(data);
   setSelect("setting-theme", data.theme);
   setSelect("setting-language", data.language);
 
@@ -452,6 +520,12 @@ async function loadModelsForProvider(providerName: string): Promise<void> {
 }
 
 async function saveSetting(key: string, value: any): Promise<void> {
+  if ((VISUAL_KEYS as readonly string[]).includes(key)) {
+    localStorage.setItem(`nex_setting_${key}`, JSON.stringify(value));
+    applyVisualSettings();
+  } else if (key === "language") {
+    localStorage.setItem("nex_setting_language", JSON.stringify(value));
+  }
   await apiPost("/api/v1/settings", { [key]: value });
 }
 
@@ -464,7 +538,7 @@ async function saveApiKeys(): Promise<void> {
   if (Object.keys(keys).length === 0) return;
 
   try {
-    const res = await fetch(`${API_BASE}/api/v1/settings`, {
+    const res = await apiFetch(`${API_BASE}/api/v1/settings`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ api_keys: keys }),

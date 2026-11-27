@@ -132,6 +132,6 @@ def test_tls_probe_connection_refused():
 def test_registry_has_recon_tools():
     from tools.registry import create_default_registry
     registry = create_default_registry()
-    for name in ("dns_lookup", "whois_lookup", "http_fingerprint",
-                 "tls_probe", "hash_identify", "file_metadata"):
+    for name in ("dns_lookup", "whois_lookup", "subdomain_enum", "http_fingerprint",
+                 "tls_probe", "hash_identify", "file_metadata", "port_scan"):
         assert registry.get(name) is not None

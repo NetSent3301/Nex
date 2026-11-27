@@ -1,52 +1,54 @@
 import json
-import subprocess
-import urllib.request
+import os
 import urllib.error
+import urllib.request
 from typing import Any
 
-from google.genai import types as genai_types
 from llm.provider import LLMProvider
+from llm.utils import build_genai_response
+
+OLLAMA_DEFAULT_BASE_URL = "http://127.0.0.1:11434"
+
+
+def get_ollama_base_url() -> str:
+    """URL de Ollama: entorno > custom_api_urls > default (misma resolución que `connect`)."""
+    from storage.settings import get_settings
+
+    custom = get_settings().get("custom_api_urls", {}).get("ollama", "")
+    base = os.environ.get("OLLAMA_BASE_URL", "").strip() or custom or OLLAMA_DEFAULT_BASE_URL
+    return base.rstrip("/")
+
+
+def _fetch_ollama_tags(base_url: str | None = None, timeout: float = 3.0) -> dict | None:
+    url = f"{base_url or get_ollama_base_url()}/api/tags"
+    try:
+        with urllib.request.urlopen(url, timeout=timeout) as response:
+            return json.loads(response.read().decode("utf-8", "replace"))
+    except Exception:
+        return None
 
 
 def detect_ollama_models() -> list[str]:
-    """Detecta modelos de Ollama instalados localmente."""
-    try:
-        result = subprocess.run(
-            ["ollama", "list"],
-            capture_output=True, text=True, timeout=10,
-        )
-        if result.returncode != 0:
-            return []
-        lines = result.stdout.strip().split("\n")
-        models = []
-        for line in lines[1:]:
-            parts = line.strip().split()
-            if parts:
-                name = parts[0]
-                if ":" not in name:
-                    name += ":latest"
-                models.append(name)
-        return models
-    except (FileNotFoundError, subprocess.TimeoutExpired, Exception):
+    """Modelos instalados vía API HTTP `/api/tags` (sin depender del binario `ollama`)."""
+    data = _fetch_ollama_tags()
+    if not data:
         return []
+    return sorted(
+        m.get("name", "") for m in data.get("models", []) if m.get("name")
+    )
 
 
 def is_ollama_running() -> bool:
-    try:
-        req = urllib.request.Request("http://localhost:11434/api/tags")
-        with urllib.request.urlopen(req, timeout=3):
-            return True
-    except Exception:
-        return False
+    return _fetch_ollama_tags(timeout=2.0) is not None
 
 
 class OllamaProvider(LLMProvider):
     def __init__(
         self,
         model: str | None = None,
-        base_url: str = "http://localhost:11434",
+        base_url: str | None = None,
     ) -> None:
-        self.base_url = base_url
+        self.base_url = (base_url or get_ollama_base_url()).rstrip("/")
         self.model = model or self._get_default_model()
 
     def _get_default_model(self) -> str:
@@ -393,63 +395,30 @@ class OllamaProvider(LLMProvider):
             raise RuntimeError(f"Ollama request failed: {e}")
 
     def _parse_response(self, result: dict) -> Any:
-        class ResponseWrapper:
-            def __init__(self, data: dict):
-                self._data = data
-                message = data.get("message") or {}
-                self.text = message.get("content") or ""
+        message = result.get("message") or {}
+        text = message.get("content") or ""
+        tool_calls_raw = result.get("tool_calls") or message.get("tool_calls") or []
+        if isinstance(tool_calls_raw, dict):
+            tool_calls_raw = [tool_calls_raw]
 
-                tool_calls_raw = data.get("tool_calls") or message.get("tool_calls") or []
-                if isinstance(tool_calls_raw, dict):
-                    tool_calls_raw = [tool_calls_raw]
-                self.function_calls = []
-                parts = []
-
-                if self.text:
-                    parts.append(genai_types.Part.from_text(text=self.text))
-
-                for tc in tool_calls_raw:
-                    if tc is None:
-                        continue
-                    fn = tc.get("function") if isinstance(tc, dict) else {}
-                    if not fn:
-                        continue
-                    name = fn.get("name", "")
-                    raw_args = fn.get("arguments", {})
-                    if isinstance(raw_args, str):
-                        try:
-                            raw_args = json.loads(raw_args)
-                        except Exception:
-                            raw_args = {}
-                    if not isinstance(raw_args, dict):
-                        raw_args = {}
-
-                    fc = type('FunctionCall', (), {
-                        'name': name,
-                        'args': raw_args,
-                    })()
-                    self.function_calls.append(fc)
-                    try:
-                        parts.append(genai_types.Part(
-                            function_call=genai_types.FunctionCall(
-                                name=name,
-                                args=raw_args,
-                            )
-                        ))
-                    except Exception:
-                        pass
-
+        calls: list[tuple[str, dict]] = []
+        for tc in tool_calls_raw:
+            if not isinstance(tc, dict):
+                continue
+            fn = tc.get("function") or {}
+            if not fn:
+                continue
+            raw_args = fn.get("arguments", {})
+            if isinstance(raw_args, str):
                 try:
-                    self.candidates = [type('Candidate', (), {
-                        'content': type('Content', (), {
-                            'role': 'assistant',
-                            'parts': parts,
-                        })(),
-                    })()]
+                    raw_args = json.loads(raw_args)
                 except Exception:
-                    self.candidates = []
+                    raw_args = {}
+            if not isinstance(raw_args, dict):
+                raw_args = {}
+            calls.append((fn.get("name", ""), raw_args))
 
-        return ResponseWrapper(result)
+        return build_genai_response(text, calls)
 
     def supports_tools(self) -> bool:
         return True

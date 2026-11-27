@@ -9,14 +9,6 @@ from tools.security import confirm_or_deny
 logger = logging.getLogger("nex.tools.terminal")
 
 
-def _record_command(command: str, blocked: bool, reason: str = "") -> None:
-    try:
-        from services.watch import watch_service
-        watch_service.record_command(command, blocked=blocked, reason=reason)
-    except Exception as e:
-        logger.debug(f"No se pudo registrar el comando en Nex Watch: {e}")
-
-
 class RunCommand(Tool):
     name = "run_command"
     description = "Execute a shell command on the system and return stdout + stderr."
@@ -49,7 +41,6 @@ class RunCommand(Tool):
         allowed, block_output = confirm_or_deny(command, workspace)
         if not allowed:
             logger.warning(f"Blocked dangerous command: {command}")
-            _record_command(command, blocked=True, reason=block_output)
             return {
                 "success": False,
                 "exit_code": -1,
@@ -57,7 +48,6 @@ class RunCommand(Tool):
             }
 
         try:
-            _record_command(command, blocked=False)
             result = subprocess.run(
                 command,
                 shell=True,

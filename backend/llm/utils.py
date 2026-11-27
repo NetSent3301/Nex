@@ -1,10 +1,51 @@
+import itertools
 import json
 import logging
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
+from google.genai import types as genai_types
 
 logger = logging.getLogger("nex.llm")
+
+_call_ids = itertools.count(1)
+
+
+def build_genai_response(text: str, tool_calls: list[tuple[str, dict]]) -> Any:
+    """Envuelve texto y tool-calls en tipos reales de google-genai.
+
+    `save_chat_history` sólo conserva instancias de `types.Content`; los wrappers
+    falsos hacían que se perdieran las respuestas de providers no-Gemini.
+    """
+    parts: list[genai_types.Part] = []
+    if text:
+        parts.append(genai_types.Part.from_text(text=text))
+    function_calls: list[genai_types.FunctionCall] = []
+    for name, args in tool_calls:
+        fc = genai_types.FunctionCall(name=name, args=args or {})
+        function_calls.append(fc)
+        parts.append(genai_types.Part(function_call=fc))
+    content = genai_types.Content(role="model", parts=parts)
+    return SimpleNamespace(
+        text=text or "",
+        function_calls=function_calls,
+        candidates=[SimpleNamespace(content=content)],
+    )
+
+
+def _image_url_part(part: Any) -> dict | None:
+    inline = getattr(part, "inline_data", None)
+    if inline is None:
+        return None
+    import base64
+
+    data = getattr(inline, "data", b"") or b""
+    mime = getattr(inline, "mime_type", "") or "image/png"
+    return {
+        "type": "image_url",
+        "image_url": {"url": f"data:{mime};base64,{base64.b64encode(data).decode()}"},
+    }
 
 
 def convert_content_to_openai_messages(
@@ -14,14 +55,18 @@ def convert_content_to_openai_messages(
     messages: list[dict] = []
     if system_instruction:
         messages.append({"role": "system", "content": system_instruction})
+    pending_ids: dict[str, list[str]] = {}
+
     for content in (contents or []):
         if content is None:
             continue
         role = getattr(content, "role", "user")
         role = "assistant" if role == "model" else role
         text_parts: list[str] = []
-        tool_calls = []
-        is_tool_response = False
+        image_parts: list[dict] = []
+        tool_calls: list[dict] = []
+        responses: list[tuple[str, str]] = []
+
         for part in (getattr(content, "parts", None) or []):
             if part is None:
                 continue
@@ -30,15 +75,21 @@ def convert_content_to_openai_messages(
                     text_parts.append(str(part.text))
             except Exception:
                 pass
+            image = _image_url_part(part)
+            if image:
+                image_parts.append(image)
             try:
                 fc = getattr(part, "function_call", None)
                 if fc is not None:
                     args = dict(fc.args) if hasattr(fc, "args") and fc.args else {}
+                    name = str(fc.name) if hasattr(fc, "name") else ""
+                    call_id = f"call_{name}_{next(_call_ids)}"
+                    pending_ids.setdefault(name, []).append(call_id)
                     tool_calls.append({
-                        "id": f"call_{fc.name}",
+                        "id": call_id,
                         "type": "function",
                         "function": {
-                            "name": str(fc.name) if hasattr(fc, "name") else "",
+                            "name": name,
                             "arguments": json.dumps(args, ensure_ascii=False),
                         },
                     })
@@ -47,39 +98,55 @@ def convert_content_to_openai_messages(
             try:
                 fr = getattr(part, "function_response", None)
                 if fr is not None:
-                    is_tool_response = True
-                    resp = (
-                        dict(fr.response)
-                        if hasattr(fr, "response") and fr.response
-                        else {}
-                    )
-                    text_parts.append(json.dumps(resp, ensure_ascii=False))
+                    name = str(fr.name) if hasattr(fr, "name") else ""
+                    queue = pending_ids.setdefault(name, [])
+                    call_id = queue.pop(0) if queue else f"call_{name}_orphan_{next(_call_ids)}"
+                    resp = dict(fr.response) if hasattr(fr, "response") and fr.response else {}
+                    responses.append((call_id, json.dumps(resp, ensure_ascii=False)))
             except Exception:
                 pass
-        if is_tool_response:
-            messages.append(
-                {"role": "tool", "content": "\n".join(text_parts) if text_parts else ""}
-            )
-        elif tool_calls:
-            messages.append(
-                {
-                    "role": "assistant",
-                    "content": "\n".join(text_parts) if text_parts else "",
-                    "tool_calls": tool_calls,
-                }
-            )
-        else:
-            messages.append(
-                {"role": role, "content": "\n".join(text_parts) if text_parts else ""}
-            )
 
-    if not messages or all(
-        not m.get("content", "").strip() and "tool_calls" not in m
-        for m in messages
-    ):
+        if responses:
+            for call_id, payload in responses:
+                messages.append({"role": "tool", "tool_call_id": call_id, "content": payload})
+        elif tool_calls:
+            messages.append({
+                "role": "assistant",
+                "content": "\n".join(text_parts) if text_parts else "",
+                "tool_calls": tool_calls,
+            })
+        else:
+            text = "\n".join(text_parts)
+            content_value: str | list[dict] = text
+            if image_parts:
+                content_value = ([{"type": "text", "text": text}] if text else []) + image_parts
+            messages.append({"role": role, "content": content_value})
+
+    def _empty(m: dict) -> bool:
+        value = m.get("content")
+        return not (value.strip() if isinstance(value, str) else bool(value)) and "tool_calls" not in m
+
+    if not messages or all(_empty(m) for m in messages):
         messages = [{"role": "user", "content": "Hello"}]
 
     return messages
+
+
+def _anthropic_image_part(part: Any) -> dict | None:
+    inline = getattr(part, "inline_data", None)
+    if inline is None:
+        return None
+    import base64
+
+    data = getattr(inline, "data", b"") or b""
+    return {
+        "type": "image",
+        "source": {
+            "type": "base64",
+            "media_type": getattr(inline, "mime_type", "") or "image/png",
+            "data": base64.b64encode(data).decode(),
+        },
+    }
 
 
 def convert_content_to_anthropic_messages(
@@ -88,14 +155,24 @@ def convert_content_to_anthropic_messages(
 ) -> tuple[str | None, list[dict]]:
     system = system_instruction
     messages: list[dict] = []
+    pending_ids: dict[str, list[str]] = {}
+    pending_results: list[dict] = []
+
+    def flush_results() -> None:
+        if pending_results:
+            messages.append({"role": "user", "content": list(pending_results)})
+            pending_results.clear()
+
     for content in (contents or []):
         if content is None:
             continue
         role = getattr(content, "role", "user")
         role = "assistant" if role == "model" else role
         text_parts: list[str] = []
-        tool_uses = []
-        is_tool_response = False
+        blocks: list[dict] = []
+        tool_uses: list[dict] = []
+        has_response = False
+
         for part in (getattr(content, "parts", None) or []):
             if part is None:
                 continue
@@ -104,14 +181,20 @@ def convert_content_to_anthropic_messages(
                     text_parts.append(str(part.text))
             except Exception:
                 pass
+            image = _anthropic_image_part(part)
+            if image:
+                blocks.append(image)
             try:
                 fc = getattr(part, "function_call", None)
                 if fc is not None:
                     args = dict(fc.args) if hasattr(fc, "args") and fc.args else {}
+                    name = str(fc.name) if hasattr(fc, "name") else ""
+                    call_id = f"toolu_{name}_{next(_call_ids)}"
+                    pending_ids.setdefault(name, []).append(call_id)
                     tool_uses.append({
                         "type": "tool_use",
-                        "id": f"toolu_{fc.name}",
-                        "name": str(fc.name) if hasattr(fc, "name") else "",
+                        "id": call_id,
+                        "name": name,
                         "input": args,
                     })
             except Exception:
@@ -119,35 +202,38 @@ def convert_content_to_anthropic_messages(
             try:
                 fr = getattr(part, "function_response", None)
                 if fr is not None:
-                    is_tool_response = True
-                    resp = (
-                        dict(fr.response)
-                        if hasattr(fr, "response") and fr.response
-                        else {}
-                    )
-                    text_parts.append(json.dumps(resp, ensure_ascii=False))
+                    has_response = True
+                    name = str(fr.name) if hasattr(fr, "name") else ""
+                    queue = pending_ids.setdefault(name, [])
+                    call_id = queue.pop(0) if queue else f"toolu_{name}_orphan_{next(_call_ids)}"
+                    resp = dict(fr.response) if hasattr(fr, "response") and fr.response else {}
+                    pending_results.append({
+                        "type": "tool_result",
+                        "tool_use_id": call_id,
+                        "content": json.dumps(resp, ensure_ascii=False),
+                    })
             except Exception:
                 pass
-        if is_tool_response:
-            messages.append(
-                {"role": "user", "content": "\n".join(text_parts) if text_parts else ""}
-            )
-        elif tool_uses:
-            content_block: list[dict] = []
-            if text_parts:
-                content_block.append({"type": "text", "text": "\n".join(text_parts)})
-            content_block.extend(tool_uses)
-            messages.append({"role": "assistant", "content": content_block})
-        else:
-            messages.append(
-                {"role": role, "content": "\n".join(text_parts) if text_parts else ""}
-            )
 
-    if not messages or all(
-        isinstance(m.get("content"), str) and not m["content"].strip()
-        for m in messages
-        if isinstance(m.get("content"), str)
-    ):
+        if has_response:
+            continue
+        flush_results()
+        if text_parts:
+            blocks.insert(0, {"type": "text", "text": "\n".join(text_parts)})
+        blocks.extend(tool_uses)
+        if blocks:
+            value = blocks[0]["text"] if len(blocks) == 1 and blocks[0]["type"] == "text" else blocks
+            messages.append({"role": role, "content": value})
+        else:
+            messages.append({"role": role, "content": ""})
+
+    flush_results()
+
+    def _empty(m: dict) -> bool:
+        value = m.get("content")
+        return not (value.strip() if isinstance(value, str) else bool(value))
+
+    if not messages or all(_empty(m) for m in messages):
         messages = [{"role": "user", "content": "Hello"}]
 
     return system, messages

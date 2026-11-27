@@ -15,10 +15,7 @@ def _get_history_file(session_id: str = "default") -> str:
         return HISTORY_FILE
     import re
     s_id = re.sub(r'[^a-zA-Z0-9_\-]', '', s_id)
-    return os.path.join(
-        os.path.dirname(os.path.abspath(__file__)),
-        f".nex_history_{s_id}.json"
-    )
+    return os.path.join(os.path.dirname(HISTORY_FILE), f".nex_history_{s_id}.json")
 
 
 def _now() -> str:
@@ -156,10 +153,51 @@ def get_history_workspace(session_id: str = "default") -> str | None:
     return data.get("workspace")
 
 
+def _has_tool_parts(message) -> bool:
+    parts = getattr(message, "parts", None) or []
+    return any(
+        getattr(p, "function_call", None) is not None
+        or getattr(p, "function_response", None) is not None
+        for p in parts
+    )
+
+
+def _is_user_text(message) -> bool:
+    if isinstance(message, str):
+        return bool(message.strip())
+    if getattr(message, "role", None) != "user":
+        return False
+    parts = getattr(message, "parts", None) or []
+    return any(
+        p is not None and getattr(p, "text", None) and str(p.text).strip()
+        for p in parts
+    )
+
+
 def trim_messages(messages: list, max_messages: int = MAX_HISTORY_MESSAGES) -> list:
+    """Recorta el historial empezando en un turno user completo.
+
+    Los mensajes con function_call/function_response cuentan doble para no
+    exceder el presupuesto real de tokens; nunca se corta un par call/response
+    ni se deja un turno de modelo huérfano al principio.
+    """
     if len(messages) <= max_messages:
         return messages
-    return messages[-max_messages:]
+
+    start = len(messages)
+    cost = 0
+    for i in range(len(messages) - 1, -1, -1):
+        weight = 2 if _has_tool_parts(messages[i]) else 1
+        if cost + weight > max_messages:
+            break
+        cost += weight
+        start = i
+        if _is_user_text(messages[i]):
+            break
+
+    while start < len(messages) and not _is_user_text(messages[start]):
+        start += 1
+    return messages[start:]
 
 
 def clear_history(session_id: str = "default") -> None:

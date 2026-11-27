@@ -2,9 +2,19 @@ import type { ChatSession, SessionGroup, Message } from "../types";
 import { t } from "../i18n/index";
 import { saveSessions } from "./history";
 import { $, generateId, escapeHtml } from "./ui";
+import { apiDelete } from "./api";
 
 let sessions: ChatSession[] = [];
 let activeSessionId: string = "";
+const activeSessionListeners: Array<() => void> = [];
+
+export function onActiveSessionChange(cb: () => void): void {
+  activeSessionListeners.push(cb);
+}
+
+function notifyActiveSessionChange(): void {
+  for (const cb of activeSessionListeners) cb();
+}
 
 const sessionListEl = $<HTMLElement>("session-list");
 const chatContainerEl = $<HTMLElement>("chat-container");
@@ -76,6 +86,15 @@ export function getActiveSessionId(): string {
   return activeSessionId;
 }
 
+export function resetSessions(): void {
+  const def = createSession("Chat 1 - General");
+  sessions = [def];
+  activeSessionId = def.id;
+  renderSidebar();
+  persistState();
+  notifyActiveSessionChange();
+}
+
 export function createSession(title?: string): ChatSession {
   const now = Date.now();
   return {
@@ -97,6 +116,7 @@ export function switchSession(id: string): void {
   renderSidebar();
   highlightActiveSession();
   persistState();
+  notifyActiveSessionChange();
 }
 
 export function deleteSession(id: string): void {
@@ -120,17 +140,43 @@ export function deleteSession(id: string): void {
   renderSidebar();
   highlightActiveSession();
   persistState();
+  notifyActiveSessionChange();
+  if (id !== "default") void apiDelete(`/api/v1/history/${encodeURIComponent(id)}`);
 }
 
 export function renameSession(id: string): void {
   const session = sessions.find((s) => s.id === id);
   if (!session) return;
-  const newTitle = prompt(t("sidebar.rename", "Rename session") + ":", session.title);
-  if (newTitle && newTitle.trim() && newTitle.trim() !== session.title) {
-    session.title = newTitle.trim();
+  const label = sessionListEl.querySelector<HTMLElement>(
+    `.session-item[data-id="${id}"] .session-title`
+  );
+  if (!label) return;
+
+  const input = document.createElement("input");
+  input.type = "text";
+  input.className = "session-rename-input";
+  input.value = session.title;
+  input.title = t("sidebar.rename", "Rename session");
+  label.replaceWith(input);
+  input.focus();
+  input.select();
+
+  let finished = false;
+  const finish = (save: boolean): void => {
+    if (finished) return;
+    finished = true;
+    const value = input.value.trim();
+    if (save && value && value !== session.title) {
+      session.title = value;
+      persistState();
+    }
     renderSidebar();
-    persistState();
-  }
+  };
+  input.addEventListener("keydown", (e: KeyboardEvent) => {
+    if (e.key === "Enter") { e.preventDefault(); finish(true); }
+    else if (e.key === "Escape") { e.preventDefault(); finish(false); }
+  });
+  input.addEventListener("blur", () => finish(true));
 }
 
 export function renderSidebar(): void {
@@ -145,7 +191,7 @@ export function renderSidebar(): void {
       html += `
         <div class="session-item ${active ? "active" : ""}" data-id="${s.id}">
           <svg class="w-3.5 h-3.5 shrink-0 ${active ? "accent-text-60" : "text-white/20"}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
-          <span class="flex-1 truncate">${escapeHtml(s.title)}</span>
+          <span class="flex-1 truncate session-title">${escapeHtml(s.title)}</span>
           <span class="text-[10px] font-medium ${active ? "accent-text-40" : "text-white/15"}">${s.messages.length}</span>
           <div class="hover-actions">
             <button class="session-action-btn rename-btn" data-id="${s.id}" title="Renombrar">

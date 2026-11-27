@@ -6,6 +6,7 @@ import httpx
 
 from llm.provider import LLMProvider
 from llm.utils import (
+    build_genai_response,
     convert_content_to_anthropic_messages,
     convert_tools_to_anthropic,
     get_temperature,
@@ -96,31 +97,15 @@ class AnthropicProvider(LLMProvider):
             raise RuntimeError(f"Anthropic request failed: {e}")
 
     def _parse_response(self, result: dict) -> Any:
-        class ResponseWrapper:
-            def __init__(self, data: dict):
-                self._data = data
-                content_blocks = data.get("content", [])
-
-                text_parts = [c["text"] for c in content_blocks if c["type"] == "text"]
-                self.text = " ".join(text_parts) if text_parts else ""
-
-                tool_uses = [c for c in content_blocks if c["type"] == "tool_use"]
-                self.function_calls = []
-                for tu in tool_uses:
-                    fc = type('FunctionCall', (), {
-                        'name': tu.get("name", ""),
-                        'args': tu.get("input", {}),
-                    })()
-                    self.function_calls.append(fc)
-
-                self.candidates = [type('Candidate', (), {
-                    'content': type('Content', (), {
-                        'role': 'assistant',
-                        'parts': [],
-                    })(),
-                })()]
-
-        return ResponseWrapper(result)
+        content_blocks = result.get("content", [])
+        text_parts = [c["text"] for c in content_blocks if c.get("type") == "text"]
+        text = " ".join(text_parts)
+        calls = [
+            (c.get("name", ""), c.get("input", {}))
+            for c in content_blocks
+            if c.get("type") == "tool_use"
+        ]
+        return build_genai_response(text, calls)
 
     def generate_content(self, contents: list = None, config=None):
         system_instruction = None

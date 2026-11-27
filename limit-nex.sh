@@ -3,7 +3,7 @@ set -e
 DIR="$(cd "$(dirname "$0")" && pwd)"
 cd "$DIR/backend"
 
-../.venv/bin/uvicorn api.routes:app --reload --host 0.0.0.0 --port 8765 &
+../.venv/bin/uvicorn api.routes:app --host 0.0.0.0 --port 8765 &
 PID=$!
 
 # Throttle to ~80% CPU using STOP/CONT cycles

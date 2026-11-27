@@ -30,10 +30,25 @@ router = APIRouter()
 MAX_ITERATIONS = 10
 
 
+KNOWN_PROVIDERS = {"gemini", "openai", "anthropic", "deepseek", "freellm", "ollama"}
+
+
 def _get_provider(provider_name: str | None = None, model_name: str | None = None):
     from llm.factory import build_provider
 
-    return build_provider(provider_name, model_name)
+    try:
+        if provider_name and provider_name.split("/", 1)[0] not in KNOWN_PROVIDERS:
+            raise ValueError(f"Proveedor desconocido: {provider_name}")
+        return build_provider(provider_name, model_name)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+
+
+def _validate_request(request: ChatRequest) -> None:
+    if len(request.message) > 50000:
+        raise HTTPException(status_code=400, detail="Message too long (max 50,000 characters)")
+    if request.image_data and len(request.image_data) > 20 * 1024 * 1024 * 4 // 3:
+        raise HTTPException(status_code=400, detail="Image data too large (max 20 MB)")
 
 
 def _build_history(request: ChatRequest) -> list[Any]:
@@ -75,9 +90,9 @@ def _load_system_instruction(workspace_root: str, lang: str) -> str:
         return build_system_prompt(workspace_root=workspace_root, language=lang)
     except Exception as e:
         logger.error(f"Failed to load system prompt: {e}")
-        from llm.gemini import system_prompt as fallback_prompt
+        from llm.gemini import get_system_prompt
 
-        return fallback_prompt
+        return get_system_prompt()
 
 
 def _require_workspace() -> str:
@@ -91,11 +106,9 @@ def _require_workspace() -> str:
 
 
 @router.post("/api/chat", response_model=ChatResponse)
-async def chat(request: ChatRequest) -> ChatResponse:
-    if len(request.message) > 50000:
-        raise HTTPException(status_code=400, detail="Message too long (max 50,000 characters)")
-    if request.image_data and len(request.image_data) > 20 * 1024 * 1024 * 4 // 3:
-        raise HTTPException(status_code=400, detail="Image data too large (max 20 MB)")
+def chat(request: ChatRequest) -> ChatResponse:
+    """Sync: FastAPI lo ejecuta en threadpool y no bloquea el event loop."""
+    _validate_request(request)
 
     workspace_root = _require_workspace()
     lang = request.language or get_settings().get("language", "es")
@@ -113,16 +126,21 @@ async def chat(request: ChatRequest) -> ChatResponse:
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Error del proveedor LLM: {e}")
 
+    explanations: list[str] = []
     for iteration in range(MAX_ITERATIONS):
         if not response.function_calls:
             try:
                 chat_history.append(response.candidates[0].content)
             except Exception as e:
                 logger.error(f"Failed to append assistant response to history: {e}")
-            final_reply = response.text or ""
+            final_reply = "\n\n".join(
+                part for part in [*explanations, response.text or ""] if part
+            )
             save_chat_history(chat_history, request.session_id)
             return ChatResponse(response=final_reply)
 
+        if response.text:
+            explanations.append(response.text.strip())
         try:
             chat_history.append(response.candidates[0].content)
         except Exception as e:
@@ -152,13 +170,18 @@ async def chat(request: ChatRequest) -> ChatResponse:
                 detail=f"Error del proveedor LLM en iteración {iteration + 1}: {e}",
             )
 
-    final_reply = "Lo siento, la operación tomó demasiadas iteraciones. Intenta de nuevo con una instrucción más simple."
+    final_reply = "\n\n".join([
+        "Lo siento, la operación tomó demasiadas iteraciones. "
+        "Intenta de nuevo con una instrucción más simple.",
+        *explanations,
+    ])
     save_chat_history(chat_history, request.session_id)
     return ChatResponse(response=final_reply)
 
 
 @router.post("/api/chat/stream")
 async def chat_stream(request: ChatRequest):
+    _validate_request(request)
     workspace_root = _require_workspace()
     lang = request.language or get_settings().get("language", "es")
     explain_hint = ""
@@ -207,6 +230,10 @@ async def chat_stream(request: ChatRequest):
                 yield "event: done\ndata: {}\n\n"
                 return
 
+            if response.text:
+                # Modo explicador: la frase previa a la tool se emitía y se perdía.
+                explanation = response.text.rstrip() + "\n\n"
+                yield f"event: text\ndata: {json.dumps(explanation)}\n\n"
             try:
                 chat_history.append(response.candidates[0].content)
             except Exception as e:

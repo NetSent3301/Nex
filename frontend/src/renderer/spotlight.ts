@@ -39,7 +39,7 @@ export function closeSpotlight(): void {
   setTimeout(() => { overlay.style.display = "none"; }, 200);
 }
 
-function renderSpotlightList(filter: string): void {
+export function renderSpotlightList(filter: string): void {
   const list = document.getElementById("spotlight-list");
   if (!list) return;
   const q = filter.toLowerCase().trim();

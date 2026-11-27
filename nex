@@ -15,8 +15,8 @@ import colorama
 colorama.init()
 from colorama import Fore, Style
 
-# Add backend to path
-BASE = os.path.dirname(os.path.abspath(__file__))
+# Add backend to path (resolve symlinks so `nex` works from anywhere)
+BASE = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, os.path.join(BASE, "backend"))
 
 # Add virtual environment site-packages if it exists
@@ -487,14 +487,19 @@ def provider_iter_content(provider, contents, config):
         yield from stream_fn(contents=contents, config=config)
         return
 
+    from google.genai import types
+
     response = provider.generate_content(contents=contents, config=config)
     parts = []
     text = getattr(response, "text", None)
     if text:
-        parts.append(type("Part", (), {"text": text})())
+        parts.append(types.Part.from_text(text=text))
     for fc in getattr(response, "function_calls", None) or []:
-        parts.append(type("Part", (), {"function_call": fc})())
-    content = type("Content", (), {"parts": parts})()
+        parts.append(types.Part(function_call=types.FunctionCall(
+            name=getattr(fc, "name", ""),
+            args=dict(getattr(fc, "args", None) or {}),
+        )))
+    content = types.Content(role="model", parts=parts)
     candidate = type("Candidate", (), {"content": content})()
     yield type("Chunk", (), {"candidates": [candidate]})()
 

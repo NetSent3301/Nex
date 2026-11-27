@@ -1,6 +1,6 @@
 import { marked } from "marked";
 import { t } from "../i18n/index";
-import { API_BASE } from "./api";
+import { API_BASE, apiFetch } from "./api";
 import { $, escapeHtml, sanitizeHtml } from "./ui";
 import {
   getActiveSession, getActiveSessionId, getSessions,
@@ -24,6 +24,7 @@ export function renderMessages(): void {
   const session = getActiveSession();
   if (!session || session.messages.length === 0) { showWelcome(); return; }
 
+  hideWelcome();
   chatContainerEl.innerHTML = session.messages
     .map((m, index) => {
       let content = m.role === "assistant" ? renderMarkdown(m.text) : escapeHtml(m.text);
@@ -234,7 +235,7 @@ export async function sendMessage(): Promise<void> {
   }
 
   try {
-    const response = await fetch(`${API_BASE}/api/chat/stream`, {
+    const response = await apiFetch(`${API_BASE}/api/chat/stream`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),

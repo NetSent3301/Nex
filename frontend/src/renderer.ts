@@ -1,19 +1,17 @@
-import { marked } from "marked";
-import { saveSessions, loadSessions } from "./renderer/history";
-import { PlasmaCore } from "./renderer/plasma-core";
-import { t, getRandomWelcomeEntry, initI18n, setLocale, applyTranslationsToDOM, getLocale } from "./i18n/index";
+import { loadSessions } from "./renderer/history";
+import { t, getRandomWelcomeEntry, initI18n, applyTranslationsToDOM } from "./i18n/index";
 import type { Locale } from "./i18n/locales";
 
-import { $, generateId } from "./renderer/ui";
-import { API_BASE } from "./renderer/api";
-import { initSettings } from "./renderer/settings";
+import { $, escapeHtml } from "./renderer/ui";
+import { API_BASE, apiFetch } from "./renderer/api";
+import { initSettings, applyVisualSettings } from "./renderer/settings";
 import {
-  getSessions, setSessions, getActiveSession, getActiveSessionId,
+  setSessions, getActiveSession,
   createSession, addSession, deleteSession, renameSession,
-  switchSession, renderSidebar, updateMainView, showWelcome, hideWelcome,
+  switchSession, renderSidebar, updateMainView, onActiveSessionChange,
 } from "./renderer/sessions";
 import { sendMessage, stopExecution, renderMessages, appendMessage } from "./renderer/chat";
-import { openSpotlight, closeSpotlight } from "./renderer/spotlight";
+import { openSpotlight, closeSpotlight, renderSpotlightList } from "./renderer/spotlight";
 import { OrbEngine, emitOrb } from "./renderer/orb-engine";
 
 const chatContainerEl = $<HTMLElement>("chat-container");
@@ -98,7 +96,7 @@ let metricsInterval: number | null = null;
 
 async function fetchMetrics(): Promise<void> {
   try {
-    const res = await fetch(`${API_BASE}/api/v1/metrics`);
+    const res = await apiFetch(`${API_BASE}/api/v1/metrics`);
     if (!res.ok) return;
     const data: any = await res.json();
     const memPct = Math.min(data.memory, 100);
@@ -131,7 +129,7 @@ function initMetrics(): void {
 // ── WORKSPACE ──
 async function initWorkspace(): Promise<void> {
   try {
-    const res = await fetch(`${API_BASE}/api/v1/workspace`);
+    const res = await apiFetch(`${API_BASE}/api/v1/workspace`);
     if (res.ok) {
       const data: { path: string } = await res.json();
       workspacePathEl.textContent = data.path || "—";
@@ -180,7 +178,7 @@ function setImagePreview(data: string, mime: string, filename: string): void {
   const container = document.getElementById("image-preview")!;
   container.innerHTML = `
     <div class="preview-thumb">
-      <img src="data:${mime};base64,${data}" alt="${filename}" />
+      <img src="data:${mime};base64,${data}" alt="${escapeHtml(filename)}" />
       <button class="remove-preview" title="Quitar imagen">&times;</button>
     </div>
   `;
@@ -238,6 +236,15 @@ function initPasteImage(): void {
 
 // ── INIT ──
 document.addEventListener("DOMContentLoaded", () => {
+  let savedLang: Locale | undefined;
+  try {
+    const raw = localStorage.getItem("nex_setting_language");
+    if (raw) savedLang = JSON.parse(raw) as Locale;
+  } catch { /* idioma guardado inválido */ }
+  initI18n(savedLang);
+  applyTranslationsToDOM();
+  applyVisualSettings();
+
   const saved = loadSessions();
   if (saved && saved.sessions.length > 0) {
     setSessions(saved.sessions, saved.activeId ?? saved.sessions[0].id);
@@ -245,6 +252,10 @@ document.addEventListener("DOMContentLoaded", () => {
     const defaultSession = createSession("Chat 1 - General");
     setSessions([defaultSession], defaultSession.id);
   }
+  onActiveSessionChange(() => {
+    updateMainView();
+    renderMessages();
+  });
 
   initWelcome();
   initPlasma();
@@ -262,6 +273,7 @@ document.addEventListener("DOMContentLoaded", () => {
   initPasteImage();
   renderSidebar();
   updateMainView();
+  renderMessages();
 
   sessionListEl.addEventListener("click", (e: MouseEvent) => {
     const target = e.target as HTMLElement;
@@ -386,18 +398,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
   document.addEventListener("input", (e: Event) => {
     const input = e.target as HTMLInputElement;
-    if (input.id === "spotlight-input") {
-      const list = document.getElementById("spotlight-list");
-      if (!list) return;
-      const q = input.value.toLowerCase().trim();
-      const sessions = getSessions();
-      let items = q ? sessions.filter((s) => s.title.toLowerCase().includes(q) || s.messages.some((m) => m.text.toLowerCase().includes(q))) : sessions;
-      const html = items.map((s) =>
-        `<div class="spotlight-item" data-id="${s.id}"><span>${s.title}</span><span class="text-[11px] text-white/20">${s.messages.length} msgs</span></div>`
-      ).join("");
-      const createHtml = q ? `<div class="spotlight-item" data-action="create">+ ${t("spotlight.create", "Create session")}: "${input.value.trim()}"</div>` : "";
-      list.innerHTML = html + createHtml || `<div class="text-white/20 text-sm text-center py-6 select-none">${t("common.noResults", "No results")}</div>`;
-    }
+    if (input.id === "spotlight-input") renderSpotlightList(input.value);
   });
 
   document.addEventListener("keydown", (e: KeyboardEvent) => {

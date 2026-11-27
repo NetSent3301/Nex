@@ -1,10 +1,8 @@
 """Fábrica de la aplicación FastAPI de Nex.
 
-Monta los routers por dominio (chat, settings, system, watch), configura CORS
-y auto-arranca Nex Watch en el lifespan.
+Monta los routers por dominio (chat, settings, system), configura CORS.
 """
 import logging
-from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -12,23 +10,13 @@ from fastapi.middleware.cors import CORSMiddleware
 from api.routes.chat import router as chat_router
 from api.routes.settings import router as settings_router
 from api.routes.system import router as system_router
-from api.routes.watch import router as watch_router
+from api.security import NexTokenMiddleware
 
 logger = logging.getLogger("nex.api")
 
 
-@asynccontextmanager
-async def lifespan(app: FastAPI):
-    from services.watch import watch_service
-
-    watch_service.start()
-    logger.info("Nex Watch activo (vigilante del workspace)")
-    yield
-    watch_service.stop()
-
-
 def create_app() -> FastAPI:
-    app = FastAPI(title="Nex", version="0.1.0-dev", lifespan=lifespan)
+    app = FastAPI(title="Nex", version="0.1.0-dev")
 
     app.add_middleware(
         CORSMiddleware,
@@ -38,16 +26,17 @@ def create_app() -> FastAPI:
             "http://localhost:5173",
             "http://localhost:8765",
             "file://",
+            "null",
         ],
         allow_credentials=True,
-        allow_methods=["GET", "POST", "OPTIONS"],
-        allow_headers=["Content-Type", "Authorization"],
+        allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
+        allow_headers=["Content-Type", "Authorization", "X-Nex-Token"],
     )
+    app.add_middleware(NexTokenMiddleware)
 
     app.include_router(system_router)
     app.include_router(settings_router)
     app.include_router(chat_router)
-    app.include_router(watch_router)
     return app
 
 

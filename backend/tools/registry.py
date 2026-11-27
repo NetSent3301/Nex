@@ -29,6 +29,8 @@ from tools.recon import (
     TlsProbeTool,
     HashIdentifyTool,
     FileMetadataTool,
+    SubdomainEnumTool,
+    PortScanTool,
 )
 from tools.errors import ToolError
 
@@ -106,5 +108,7 @@ def create_default_registry() -> Registry:
         TlsProbeTool(),
         HashIdentifyTool(),
         FileMetadataTool(),
+        SubdomainEnumTool(),
+        PortScanTool(),
     )
     return registry

@@ -10,7 +10,6 @@ Frontend (Electron/TS) ──HTTP──▶ Backend (Python/FastAPI)
                                       ├── api/     — REST + SSE endpoints (routes/ por dominio)
                                       ├── config/  — Prompt base + contexto del workspace
                                       ├── llm/     — Gemini, OpenAI, Anthropic, DeepSeek, Ollama, FreeLLM
-                                      ├── services/— Nex Watch (alertas de seguridad)
                                       ├── storage/ — Settings + historial de sesiones
                                       ├── tools/   — 20+ tools (read/write, search, git, terminal, web, LSP, recon)
                                       └── web/     — UI web embebida
@@ -70,11 +69,29 @@ autocompletado justo encima (`↑/↓` navegan, `Tab` completa, `Enter` acepta);
 
 ## Quick Start
 
-```bash
-# Start backend
-./nex
+### Install CLI (run `nex` from anywhere)
 
-# Or manually:
+```bash
+mkdir -p ~/.local/bin
+ln -sfn "$(pwd)/nex" ~/.local/bin/nex
+```
+
+Ensure `~/.local/bin` is in your `PATH` (e.g. in `~/.profile`/`~/.zshrc`):
+```bash
+export PATH="$HOME/.local/bin:$PATH"
+```
+
+Then from any directory:
+```bash
+nex                # interactive chat
+nex providers
+nex version
+```
+
+### Run services
+
+```bash
+# Backend (manual):
 cd backend && ../.venv/bin/uvicorn api.routes:app --reload --host 0.0.0.0 --port 8765
 
 # Frontend (dev):
