@@ -1,14 +1,27 @@
 """Rutas de sistema: UI web, salud, métricas, Ollama, subida y limpieza."""
 import base64
+import logging
 import os
 
 from fastapi import APIRouter, File, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 
 from api.schemas import MetricsResponse, OllamaModelsResponse
-from storage.memory import _get_history_file
+from storage.memory import (
+    MAX_HISTORY_MESSAGES,
+    _get_history_file,
+    estimate_message_tokens,
+    load_chat_history,
+)
+from storage.settings import get_settings
+
+try:
+    import psutil as _psutil
+except ImportError:
+    _psutil = None
 
 router = APIRouter()
+logger = logging.getLogger("nex.api.system")
 
 _BACKEND_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 WEB_INDEX = os.path.join(_BACKEND_DIR, "web", "index.html")
@@ -34,43 +47,57 @@ async def auth_token() -> dict[str, str | bool]:
     return {"token": get_api_token(), "required": token_required()}
 
 
+def _context_buffer_pct(session_id: str) -> float:
+    budget = max(1, get_settings()["context_size"] * 1000)
+    history = load_chat_history(session_id)[-MAX_HISTORY_MESSAGES:]
+    used = sum(estimate_message_tokens(message) for message in history)
+    return round(max(0, min(100, used / budget * 100)), 1)
+
+
 @router.get("/api/v1/metrics", response_model=MetricsResponse)
-def get_metrics() -> MetricsResponse:
-    """Sync: el sleep de muestreo no bloquea el event loop."""
+def get_metrics(session_id: str = "default") -> MetricsResponse:
+    """Sync: el muestreo de CPU no bloquea el event loop."""
     memory_pct = 0.0
     cpu_pct = 0.0
 
-    try:
-        with open("/proc/meminfo") as f:
-            lines = f.readlines()
-            mem_total = int(lines[0].split()[1])
-            mem_avail = int(lines[2].split()[1])
-            memory_pct = round((1 - mem_avail / mem_total) * 100, 1)
-    except Exception:
-        memory_pct = 0.0
+    if _psutil is not None:
+        try:
+            memory_pct = round(float(_psutil.virtual_memory().percent), 1)
+            cpu_pct = round(float(_psutil.cpu_percent(interval=0.1)), 1)
+        except Exception as e:
+            logger.error(f"Failed to read process metrics: {e}")
 
-    try:
-        import time
+    if _psutil is None or (memory_pct == 0.0 and cpu_pct == 0.0):
+        try:
+            with open("/proc/meminfo") as f:
+                lines = f.readlines()
+                mem_total = int(lines[0].split()[1])
+                mem_avail = int(lines[2].split()[1])
+                memory_pct = round((1 - mem_avail / mem_total) * 100, 1)
+        except Exception:
+            memory_pct = 0.0
 
-        prev_idle = prev_total = 0
-        with open("/proc/stat") as f:
-            fields = f.readline().split()
-            prev_idle = int(fields[4])
-            prev_total = sum(int(v) for v in fields[1:])
-        time.sleep(0.1)
-        with open("/proc/stat") as f:
-            fields = f.readline().split()
-            idle = int(fields[4])
-            total = sum(int(v) for v in fields[1:])
-        delta_idle = idle - prev_idle
-        delta_total = total - prev_total
-        cpu_pct = round((1 - delta_idle / delta_total) * 100, 1) if delta_total else 0.0
-    except Exception:
-        cpu_pct = 0.0
+        try:
+            import time
+
+            with open("/proc/stat") as f:
+                fields = f.readline().split()
+                prev_idle = int(fields[4])
+                prev_total = sum(int(v) for v in fields[1:])
+            time.sleep(0.1)
+            with open("/proc/stat") as f:
+                fields = f.readline().split()
+                idle = int(fields[4])
+                total = sum(int(v) for v in fields[1:])
+            delta_idle = idle - prev_idle
+            delta_total = total - prev_total
+            cpu_pct = round((1 - delta_idle / delta_total) * 100, 1) if delta_total else 0.0
+        except Exception:
+            cpu_pct = 0.0
 
     return MetricsResponse(
         memory=memory_pct,
-        context_buffer=max(0, min(100, memory_pct * 0.6)),
+        context_buffer=_context_buffer_pct(session_id),
         agent_status="online",
         cpu=cpu_pct,
     )

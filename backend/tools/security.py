@@ -1,5 +1,6 @@
 import os
 import re
+import shlex
 from typing import Callable
 
 BLOCKED_COMMANDS = {
@@ -46,11 +47,25 @@ def confirm_dangerous(command: str, reason: str) -> bool:
         return False
 
 
-def is_command_allowed(command: str) -> tuple[bool, str]:
-    first_word = command.strip().split()[0].lower() if command.strip().split() else ""
+def _command_tokens(command: str) -> list[str]:
+    try:
+        return [token.lower() for token in shlex.split(command)]
+    except ValueError:
+        return [token.lower() for token in command.strip().split()]
 
-    if first_word in BLOCKED_COMMANDS:
-        return False, f"Command '{first_word}' is blocked for security reasons."
+
+def is_command_allowed(command: str) -> tuple[bool, str]:
+    tokens = _command_tokens(command)
+
+    for token in tokens:
+        if token in BLOCKED_COMMANDS:
+            return False, f"Command '{token}' is blocked for security reasons."
+
+    for index in range(len(tokens)):
+        for size in (2, 3):
+            phrase = " ".join(tokens[index:index + size])
+            if phrase in BLOCKED_COMMANDS:
+                return False, f"Command '{phrase}' is blocked for security reasons."
 
     for pattern in DANGEROUS_PATTERNS:
         if re.search(pattern, command):

@@ -26,7 +26,6 @@ def create_app() -> FastAPI:
             "http://127.0.0.1:8765",
             "http://localhost:5173",
             "http://localhost:8765",
-            "file://",
             "null",
         ],
         allow_credentials=True,

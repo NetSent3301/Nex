@@ -1,15 +1,75 @@
-import urllib.request
-import urllib.error
+import ipaddress
 import json
+import socket
+import urllib.error
+import urllib.parse
+import urllib.request
 from typing import Any
 
-from tools.tool import Tool
 from tools.errors import ToolError
+from tools.tool import Tool
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(
+        self,
+        req: Any,
+        fp: Any,
+        code: int,
+        msg: str,
+        headers: Any,
+        newurl: str,
+    ) -> None:
+        return None
+
+
+def _validate_public_url(url: str) -> urllib.parse.ParseResult:
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        raise ToolError("Only http:// and https:// URLs are allowed")
+    if parsed.username or parsed.password:
+        raise ToolError("Credentials in URL are not allowed")
+
+    host = parsed.hostname.lower().rstrip(".")
+    if (
+        host == "localhost"
+        or host.endswith(".localhost")
+        or host.endswith(".internal")
+        or host == "metadata.google.internal"
+    ):
+        raise ToolError(f"Private hostname is not allowed: {host}")
+
+    try:
+        port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except (ValueError, socket.gaierror) as e:
+        raise ToolError(f"Invalid or unresolvable URL host: {e}")
+
+    for info in infos:
+        address = str(info[4][0])
+        try:
+            ip = ipaddress.ip_address(address)
+        except ValueError:
+            raise ToolError(f"Invalid resolved address: {address}")
+        if (
+            ip.is_private
+            or ip.is_loopback
+            or ip.is_link_local
+            or ip.is_reserved
+            or ip.is_multicast
+            or ip.is_unspecified
+        ):
+            raise ToolError(f"Private or reserved address is not allowed: {address}")
+
+    return parsed
 
 
 class WebFetchTool(Tool):
     name = "web_fetch"
-    description = "Fetch the content of a URL and return it as text/markdown. Useful for reading documentation, API responses, or web pages."
+    description = (
+        "Fetch the content of a URL and return it as text/markdown. "
+        "Useful for reading documentation, API responses, or web pages."
+    )
 
     @property
     def parameters(self) -> dict[str, Any]:
@@ -35,6 +95,8 @@ class WebFetchTool(Tool):
         if not url.startswith(("http://", "https://")):
             url = "https://" + url
 
+        _validate_public_url(url)
+
         try:
             req = urllib.request.Request(
                 url,
@@ -42,9 +104,17 @@ class WebFetchTool(Tool):
                     "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Nex/1.0",
                 },
             )
-            with urllib.request.urlopen(req, timeout=timeout) as response:
+            opener = urllib.request.build_opener(_NoRedirect)
+            with opener.open(req, timeout=timeout) as response:
                 content_type = response.headers.get("Content-Type", "")
                 raw = response.read()
+
+                if response.status in (301, 302, 303, 307, 308):
+                    return {
+                        "success": False,
+                        "error": "Redirects are not allowed",
+                        "url": url,
+                    }
 
                 if "application/json" in content_type:
                     data = json.loads(raw)
@@ -80,7 +150,10 @@ class WebFetchTool(Tool):
 
 class WebSearchTool(Tool):
     name = "web_search"
-    description = "Search the internet for information. Returns relevant results with titles, snippets, and URLs. Requires SEARCHAPI_KEY or similar configured."
+    description = (
+        "Search the internet for information. Returns relevant results with titles, "
+        "snippets, and URLs. Requires SERPAPI_KEY or SEARCHAPI_KEY configured."
+    )
 
     @property
     def parameters(self) -> dict[str, Any]:
@@ -104,7 +177,7 @@ class WebSearchTool(Tool):
         max_results: int = kwargs.get("max_results", 8)
 
         import os
-        api_key = os.getenv("SEARCHAPI_KEY") or os.getenv("GOOGLE_API_KEY") or ""
+        api_key = os.getenv("SERPAPI_KEY") or os.getenv("SEARCHAPI_KEY") or ""
 
         if api_key:
             return self._search_with_api(query, max_results, api_key)

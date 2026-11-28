@@ -24,6 +24,7 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
+from tools.errors import PathTraversalError, validate_path_safety
 from tools.tool import Tool
 
 USER_AGENT = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Nex/1.0"
@@ -516,8 +517,15 @@ class FileMetadataTool(Tool):
     def execute(self, **kwargs: Any) -> dict[str, Any]:
         path = kwargs["path"]
         workspace_root = kwargs.get("workspace_root")
-        if not os.path.isabs(path):
-            path = os.path.abspath(os.path.join(workspace_root or ".", path))
+        try:
+            if workspace_root:
+                path = validate_path_safety(path, workspace_root)
+            else:
+                path = os.path.realpath(
+                    path if os.path.isabs(path) else os.path.abspath(path)
+                )
+        except PathTraversalError as e:
+            return {"success": False, "path": path, "error": str(e)}
         if not os.path.isfile(path):
             return {"success": False, "path": path, "error": f"File not found: {path}"}
 

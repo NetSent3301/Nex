@@ -2,6 +2,7 @@
 import json
 import os
 from datetime import datetime, timezone
+from typing import Any
 
 from google.genai import types
 
@@ -171,7 +172,9 @@ def _is_user_text(message) -> bool:
     )
 
 
-def _message_tokens(message) -> int:
+def estimate_message_tokens(message: Any) -> int:
+    if isinstance(message, str):
+        return max(1, len(message) // 4 + 1)
     total = 0
     for part in getattr(message, "parts", None) or []:
         text = getattr(part, "text", None)
@@ -199,7 +202,7 @@ def trim_messages(
     """
     budget = max_tokens if max_tokens is not None else max_messages
     current_cost = (
-        sum(_message_tokens(message) for message in messages)
+        sum(estimate_message_tokens(message) for message in messages)
         if max_tokens is not None
         else len(messages)
     )
@@ -212,7 +215,7 @@ def trim_messages(
     cost = 0
     for i in range(len(messages) - 1, -1, -1):
         weight = (
-            _message_tokens(messages[i])
+            estimate_message_tokens(messages[i])
             if max_tokens is not None
             else (2 if _has_tool_parts(messages[i]) else 1)
         )

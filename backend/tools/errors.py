@@ -30,10 +30,16 @@ class ToolTimeoutError(ToolError):
 
 
 def validate_path_safety(path: str, workspace_root: str) -> str:
-    resolved = os.path.normpath(os.path.join(workspace_root, path))
-    workspace_root = os.path.normpath(workspace_root)
+    root = os.path.realpath(workspace_root)
+    candidate = path if os.path.isabs(path) else os.path.join(root, path)
+    resolved = os.path.realpath(candidate)
 
-    if os.path.commonpath([resolved, workspace_root]) != workspace_root:
-        raise PathTraversalError(path, resolved, workspace_root)
+    try:
+        inside = os.path.commonpath([resolved, root]) == root
+    except ValueError:
+        inside = False
+
+    if not inside:
+        raise PathTraversalError(path, resolved, root)
 
     return resolved

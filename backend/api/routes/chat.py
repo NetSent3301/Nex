@@ -6,7 +6,8 @@ proveedor LLM configurado hasta obtener una respuesta final.
 import base64
 import json
 import logging
-from typing import Any
+import threading
+from typing import Any, Iterator
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
@@ -27,10 +28,10 @@ logger = logging.getLogger("nex.api.chat")
 
 router = APIRouter()
 
-MAX_ITERATIONS = 10
-
-
 KNOWN_PROVIDERS = {"gemini", "openai", "anthropic", "deepseek", "freellm", "ollama"}
+
+_cancel_lock = threading.Lock()
+_cancel_events: dict[str, threading.Event] = {}
 
 
 def _get_provider(provider_name: str | None = None, model_name: str | None = None):
@@ -116,6 +117,79 @@ def _require_workspace() -> str:
     return workspace_root
 
 
+def _sse(event: str, data: Any, event_id: int) -> str:
+    payload = json.dumps(data, ensure_ascii=False)
+    return f"id: {event_id}\nevent: {event}\ndata: {payload}\n\n"
+
+
+def _register_cancel(session_id: str) -> threading.Event:
+    event = threading.Event()
+    with _cancel_lock:
+        _cancel_events[session_id] = event
+    return event
+
+
+def _unregister_cancel(session_id: str, event: threading.Event) -> None:
+    with _cancel_lock:
+        if _cancel_events.get(session_id) is event:
+            _cancel_events.pop(session_id, None)
+
+
+def _request_cancel(session_id: str) -> None:
+    with _cancel_lock:
+        event = _cancel_events.get(session_id)
+    if event is not None:
+        event.set()
+
+
+def _iter_chunks(provider: Any, contents: list[Any], config: Any) -> Iterator[Any]:
+    stream = getattr(provider, "generate_content_stream", None)
+    if stream is not None:
+        for chunk in stream(contents=contents, config=config):
+            yield chunk
+        return
+    yield provider.generate_content(contents=contents, config=config)
+
+
+def _chunk_parts(chunk: Any) -> list[Any]:
+    parts: list[Any] = []
+    for candidate in getattr(chunk, "candidates", None) or []:
+        content = getattr(candidate, "content", None)
+        if content is not None:
+            parts.extend(getattr(content, "parts", None) or [])
+    return parts
+
+
+def _collect_chunk(
+    chunk: Any,
+    texts: list[str],
+    parts: list[Any],
+    calls: list[Any],
+) -> str:
+    text = getattr(chunk, "text", None)
+    if text:
+        texts.append(str(text))
+    chunk_parts = _chunk_parts(chunk)
+    for part in chunk_parts:
+        parts.append(part)
+        call = getattr(part, "function_call", None)
+        if call is not None:
+            calls.append(call)
+    if not chunk_parts:
+        for call in getattr(chunk, "function_calls", None) or []:
+            calls.append(call)
+    return str(text) if text else ""
+
+
+def _assistant_content(texts: list[str], parts: list[Any]) -> Any | None:
+    if parts:
+        return types.Content(role="model", parts=parts)
+    text = "".join(texts)
+    if text:
+        return types.Content(role="model", parts=[types.Part.from_text(text=text)])
+    return None
+
+
 @router.post("/api/chat", response_model=ChatResponse)
 def chat(request: ChatRequest) -> ChatResponse:
     """Sync: FastAPI lo ejecuta en threadpool y no bloquea el event loop."""
@@ -199,8 +273,9 @@ async def chat_stream(request: ChatRequest):
     if get_settings().get("explain_mode", True):
         explain_hint = (
             "\n\n[MODO EXPLICADOR ACTIVADO]\n"
-            "Antes de ejecutar cada herramienta, escribe UNA frase breve (1 línea) en el idioma del usuario "
-            "explicando POR QUÉ la usas, por ejemplo: 'Voy a consultar el DNS para ver dónde apunta el dominio.' "
+            "Antes de ejecutar cada herramienta, escribe UNA frase breve (1 línea) "
+            "en el idioma del usuario explicando POR QUÉ la usas, por ejemplo: "
+            "'Voy a consultar el DNS para ver dónde apunta el dominio.' "
             "Después ejecuta la herramienta y continúa normalmente."
         )
     system_instruction = (
@@ -216,86 +291,118 @@ async def chat_stream(request: ChatRequest):
 
     def event_stream():
         nonlocal chat_history
+        cancel_event = _register_cancel(request.session_id)
+        seq = 0
+
+        def emit(event: str, data: Any) -> str:
+            nonlocal seq
+            seq += 1
+            return _sse(event, data, seq)
+
+        def cancelled() -> bool:
+            return cancel_event.is_set()
+
         try:
-            response = provider.generate_content(contents=chat_history, config=config)
-        except Exception as e:
-            yield f"event: text\ndata: {json.dumps(f'⚠️ Error del proveedor: {e}')}\n\n"
-            yield "event: done\ndata: {}\n\n"
-            return
+            for iteration in range(get_settings()["max_tool_calls"]):
+                if cancelled():
+                    yield emit("cancelled", {"session_id": request.session_id})
+                    yield emit("done", {})
+                    return
 
-        for iteration in range(get_settings()["max_tool_calls"]):
-            if not response.function_calls:
+                texts: list[str] = []
+                parts: list[Any] = []
+                calls: list[Any] = []
                 try:
-                    chat_history.append(response.candidates[0].content)
+                    for chunk in _iter_chunks(provider, chat_history, config):
+                        if cancelled():
+                            yield emit("cancelled", {"session_id": request.session_id})
+                            yield emit("done", {})
+                            return
+                        chunk_text = _collect_chunk(chunk, texts, parts, calls)
+                        if chunk_text:
+                            yield emit("text", chunk_text)
                 except Exception as e:
-                    logger.error(f"Failed to append response to stream history: {e}")
-                final_reply = response.text or ""
-                chunk_size = 40
-                for i in range(0, len(final_reply), chunk_size):
-                    chunk = final_reply[i:i + chunk_size]
-                    yield f"event: text\ndata: {json.dumps(chunk)}\n\n"
-                try:
-                    save_chat_history(chat_history, request.session_id)
-                except Exception as e:
-                    logger.error(f"Failed to save stream chat history: {e}")
-                yield "event: done\ndata: {}\n\n"
-                return
-
-            if response.text:
-                # Modo explicador: la frase previa a la tool se emitía y se perdía.
-                explanation = response.text.rstrip() + "\n\n"
-                yield f"event: text\ndata: {json.dumps(explanation)}\n\n"
-            try:
-                chat_history.append(response.candidates[0].content)
-            except Exception as e:
-                logger.error(f"Failed to append function call to stream history: {e}")
-
-            for call in response.function_calls:
-                tool_name = call.name
-                tool_args = dict(call.args)
-                tool_args["workspace_root"] = workspace_root
-
-                tool = None
-                tool_description = ""
-                try:
-                    tool = registry.get(tool_name)
-                    tool_description = tool.description
-                except Exception:
-                    tool_description = ""
-
-                yield f"event: tool_start\ndata: {json.dumps({'tool': tool_name, 'args': tool_args, 'description': tool_description})}\n\n"
-
-                try:
-                    tool_result = tool.execute(**tool_args)
-                except Exception as e:
-                    tool_result = {"success": False, "error": str(e)}
-
-                yield f"event: tool_end\ndata: {json.dumps({'tool': tool_name, 'result': tool_result})}\n\n"
-
-                chat_history.append(
-                    types.Content(
-                        role="user",
-                        parts=[
-                            types.Part.from_function_response(
-                                name=tool_name, response=tool_result
-                            )
-                        ],
+                    message = (
+                        f"⚠️ Error del proveedor"
+                        f"{f' en iteración {iteration + 1}' if iteration else ''}: {e}"
                     )
-                )
+                    yield emit("error", {"message": message})
+                    yield emit("text", message)
+                    yield emit("done", {})
+                    return
 
+                assistant = _assistant_content(texts, parts)
+                if assistant is not None:
+                    chat_history.append(assistant)
+
+                if not calls:
+                    try:
+                        save_chat_history(chat_history, request.session_id)
+                    except Exception as e:
+                        logger.error(f"Failed to save stream chat history: {e}")
+                    yield emit("done", {})
+                    return
+
+                for call in calls:
+                    if cancelled():
+                        yield emit("cancelled", {"session_id": request.session_id})
+                        yield emit("done", {})
+                        return
+
+                    tool_name = str(getattr(call, "name", ""))
+                    tool_args = dict(getattr(call, "args", None) or {})
+                    tool_args["workspace_root"] = workspace_root
+
+                    tool = None
+                    tool_description = ""
+                    try:
+                        tool = registry.get(tool_name)
+                        tool_description = tool.description
+                    except Exception as e:
+                        logger.error(f"Failed to resolve tool {tool_name}: {e}")
+
+                    yield emit(
+                        "tool_start",
+                        {
+                            "tool": tool_name,
+                            "args": tool_args,
+                            "description": tool_description,
+                        },
+                    )
+
+                    if tool is None:
+                        tool_result = {
+                            "success": False,
+                            "error": f"Herramienta desconocida: {tool_name}",
+                        }
+                    else:
+                        try:
+                            tool_result = tool.execute(**tool_args)
+                        except Exception as e:
+                            tool_result = {"success": False, "error": str(e)}
+
+                    yield emit("tool_end", {"tool": tool_name, "result": tool_result})
+
+                    chat_history.append(
+                        types.Content(
+                            role="user",
+                            parts=[
+                                types.Part.from_function_response(
+                                    name=tool_name, response=tool_result
+                                )
+                            ],
+                        )
+                    )
+
+            message = "⚠️ La operación tomó demasiadas iteraciones."
+            yield emit("text", message)
             try:
-                response = provider.generate_content(contents=chat_history, config=config)
+                save_chat_history(chat_history, request.session_id)
             except Exception as e:
-                yield f"event: text\ndata: {json.dumps(f'⚠️ Error del proveedor en iteración {iteration+1}: {e}')}\n\n"
-                yield "event: done\ndata: {}\n\n"
-                return
-
-        yield f"event: text\ndata: {json.dumps('⚠️ La operación tomó demasiadas iteraciones.')}\n\n"
-        try:
-            save_chat_history(chat_history, request.session_id)
-        except Exception as e:
-            logger.error(f"Failed to save final stream chat history: {e}")
-        yield "event: done\ndata: {}\n\n"
+                logger.error(f"Failed to save final stream chat history: {e}")
+            yield emit("done", {})
+        finally:
+            _unregister_cancel(request.session_id, cancel_event)
 
     return StreamingResponse(
         event_stream(),
@@ -305,3 +412,9 @@ async def chat_stream(request: ChatRequest):
             "X-Accel-Buffering": "no",
         },
     )
+
+
+@router.delete("/api/v1/chat/stream/{session_id}")
+async def cancel_chat_stream(session_id: str) -> dict[str, Any]:
+    _request_cancel(session_id)
+    return {"success": True, "session_id": session_id}
