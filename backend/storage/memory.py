@@ -28,12 +28,11 @@ def _serialize_parts(parts: list[types.Part]) -> list[dict]:
         if p.text is not None:
             serialized.append({"type": "text", "text": p.text})
         elif p.inline_data is not None:
-            import base64
-            serialized.append({
-                "type": "inline_data",
-                "mime_type": p.inline_data.mime_type,
-                "data": base64.b64encode(p.inline_data.data).decode("utf-8"),
-            })
+            marker = (
+                f"[imagen {p.inline_data.mime_type} adjuntada en este turno; "
+                "no persistida]"
+            )
+            serialized.append({"type": "text", "text": marker})
         elif p.function_call is not None:
             serialized.append({
                 "type": "function_call",
@@ -56,10 +55,8 @@ def _deserialize_parts(data: list[dict]) -> list[types.Part]:
         if t == "text":
             parts.append(types.Part.from_text(text=item["text"]))
         elif t == "inline_data":
-            import base64
-            parts.append(types.Part.from_bytes(
-                data=base64.b64decode(item["data"]),
-                mime_type=item["mime_type"],
+            parts.append(types.Part.from_text(
+                text=f"[imagen {item.get('mime_type', 'desconocida')} no persistida]"
             ))
         elif t == "function_call":
             parts.append(types.Part.from_function_call(
@@ -174,21 +171,52 @@ def _is_user_text(message) -> bool:
     )
 
 
-def trim_messages(messages: list, max_messages: int = MAX_HISTORY_MESSAGES) -> list:
+def _message_tokens(message) -> int:
+    total = 0
+    for part in getattr(message, "parts", None) or []:
+        text = getattr(part, "text", None)
+        if text:
+            total += len(str(text)) // 4 + 1
+        function_call = getattr(part, "function_call", None)
+        if function_call is not None:
+            total += len(str(dict(getattr(function_call, "args", {}) or {}))) // 4 + 1
+        function_response = getattr(part, "function_response", None)
+        if function_response is not None:
+            total += len(str(dict(getattr(function_response, "response", {}) or {}))) // 4 + 1
+    return max(total, 1)
+
+
+def trim_messages(
+    messages: list,
+    max_messages: int = MAX_HISTORY_MESSAGES,
+    max_tokens: int | None = None,
+) -> list:
     """Recorta el historial empezando en un turno user completo.
 
-    Los mensajes con function_call/function_response cuentan doble para no
-    exceder el presupuesto real de tokens; nunca se corta un par call/response
-    ni se deja un turno de modelo huérfano al principio.
+    Los mensajes con function_call/function_response cuentan doble cuando no
+    hay presupuesto de tokens; nunca se corta un par call/response ni se deja
+    un turno de modelo huérfano al principio.
     """
-    if len(messages) <= max_messages:
+    budget = max_tokens if max_tokens is not None else max_messages
+    current_cost = (
+        sum(_message_tokens(message) for message in messages)
+        if max_tokens is not None
+        else len(messages)
+    )
+    if len(messages) <= max_messages and (
+        max_tokens is None or current_cost <= budget
+    ):
         return messages
 
     start = len(messages)
     cost = 0
     for i in range(len(messages) - 1, -1, -1):
-        weight = 2 if _has_tool_parts(messages[i]) else 1
-        if cost + weight > max_messages:
+        weight = (
+            _message_tokens(messages[i])
+            if max_tokens is not None
+            else (2 if _has_tool_parts(messages[i]) else 1)
+        )
+        if cost + weight > budget:
             break
         cost += weight
         start = i

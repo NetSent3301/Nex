@@ -5,7 +5,13 @@ import urllib.request
 from typing import Any
 
 from llm.provider import LLMProvider
-from llm.utils import build_genai_response
+from llm.utils import (
+    build_genai_response,
+    get_max_tokens,
+    get_temperature,
+    get_timeout,
+    get_top_p,
+)
 
 OLLAMA_DEFAULT_BASE_URL = "http://127.0.0.1:11434"
 
@@ -51,6 +57,13 @@ class OllamaProvider(LLMProvider):
         self.base_url = (base_url or get_ollama_base_url()).rstrip("/")
         self.model = model or self._get_default_model()
 
+    def _generation_options(self) -> dict[str, Any]:
+        return {
+            "temperature": get_temperature(),
+            "top_p": get_top_p(),
+            "num_predict": get_max_tokens(),
+        }
+
     def _get_default_model(self) -> str:
         models = detect_ollama_models()
         if models:
@@ -70,6 +83,7 @@ class OllamaProvider(LLMProvider):
             "model": self.model,
             "messages": messages,
             "stream": False,
+            "options": self._generation_options(),
         }
 
         if tools:
@@ -89,6 +103,7 @@ class OllamaProvider(LLMProvider):
             "model": self.model,
             "messages": [{"role": "user", "content": message}],
             "stream": False,
+            "options": self._generation_options(),
         }
 
         payload = json.dumps(body).encode()
@@ -99,7 +114,7 @@ class OllamaProvider(LLMProvider):
         )
 
         try:
-            with urllib.request.urlopen(req, timeout=300) as response:
+            with urllib.request.urlopen(req, timeout=get_timeout()) as response:
                 result = json.loads(response.read().decode())
                 return result.get("message", {}).get("content", "")
         except urllib.error.HTTPError as e:
@@ -117,6 +132,7 @@ class OllamaProvider(LLMProvider):
                 "images": [image_base64],
             }],
             "stream": False,
+            "options": self._generation_options(),
         }
 
         payload = json.dumps(body).encode()
@@ -127,7 +143,7 @@ class OllamaProvider(LLMProvider):
         )
 
         try:
-            with urllib.request.urlopen(req, timeout=300) as response:
+            with urllib.request.urlopen(req, timeout=get_timeout()) as response:
                 result = json.loads(response.read().decode())
                 return result.get("message", {}).get("content", "")
         except urllib.error.HTTPError as e:
@@ -311,7 +327,7 @@ class OllamaProvider(LLMProvider):
             data=payload,
             headers={"Content-Type": "application/json"},
         )
-        with urllib.request.urlopen(req, timeout=300) as response:
+        with urllib.request.urlopen(req, timeout=get_timeout()) as response:
             return json.loads(response.read().decode())
 
     def generate_content(
@@ -325,6 +341,7 @@ class OllamaProvider(LLMProvider):
         system_instruction = None
         tools = None
         temperature = None
+        options = self._generation_options()
 
         if config:
             try:
@@ -343,13 +360,8 @@ class OllamaProvider(LLMProvider):
             except Exception:
                 pass
 
-        # Use settings temperature as fallback
-        if temperature is None:
-            try:
-                from storage.settings import get_settings
-                temperature = get_settings().get("temperature", 0.7)
-            except Exception:
-                temperature = 0.7
+        if temperature is not None:
+            options["temperature"] = temperature
 
         messages = self._history_to_messages(contents or [], system_instruction)
         ollama_tools = self._tools_to_ollama(tools) if tools else None
@@ -359,8 +371,7 @@ class OllamaProvider(LLMProvider):
             "messages": messages,
             "stream": False,
         }
-        if temperature is not None:
-            body.setdefault("options", {})["temperature"] = temperature
+        body["options"] = options
 
         # Validate messages
         if not messages or all(

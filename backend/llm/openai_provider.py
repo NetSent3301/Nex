@@ -10,7 +10,10 @@ from llm.utils import (
     build_genai_response,
     convert_content_to_openai_messages,
     convert_tools_to_openai,
+    get_max_tokens,
     get_temperature,
+    get_timeout,
+    get_top_p,
 )
 
 
@@ -21,6 +24,7 @@ class OpenAIProvider(LLMProvider):
         self,
         api_key: str | None = None,
         model: str = "gpt-4o",
+        base_url: str | None = None,
     ) -> None:
         self.api_key = api_key or os.getenv("OPENAI_API_KEY", "")
         if not self.api_key:
@@ -28,18 +32,19 @@ class OpenAIProvider(LLMProvider):
                 "No OpenAI API key found. Set OPENAI_API_KEY in .env"
             )
         self.model = model
+        self.endpoint = (base_url or self.BASE_URL).rstrip("/")
 
     async def _post(
-        self, body: dict[str, Any], timeout: int = 60
+        self, body: dict[str, Any], timeout: int | None = None
     ) -> dict[str, Any]:
         return await async_post_json(
-            self.BASE_URL,
+            self.endpoint,
             {
                 "Content-Type": "application/json",
                 "Authorization": f"Bearer {self.api_key}",
             },
             body,
-            timeout=timeout,
+            timeout=timeout or get_timeout(),
         )
 
     async def generate(
@@ -50,6 +55,9 @@ class OpenAIProvider(LLMProvider):
             "messages": messages
             if isinstance(messages, list)
             else [{"role": "user", "content": messages}],
+            "temperature": get_temperature(),
+            "top_p": get_top_p(),
+            "max_tokens": get_max_tokens(),
         }
 
         if tools:
@@ -68,11 +76,14 @@ class OpenAIProvider(LLMProvider):
         body = {
             "model": self.model,
             "messages": [{"role": "user", "content": message}],
+            "temperature": get_temperature(),
+            "top_p": get_top_p(),
+            "max_tokens": get_max_tokens(),
         }
 
         payload = json.dumps(body).encode()
         req = urllib.request.Request(
-            self.BASE_URL,
+            self.endpoint,
             data=payload,
             headers={
                 "Content-Type": "application/json",
@@ -81,7 +92,7 @@ class OpenAIProvider(LLMProvider):
         )
 
         try:
-            with urllib.request.urlopen(req, timeout=60) as response:
+            with urllib.request.urlopen(req, timeout=get_timeout()) as response:
                 result = json.loads(response.read().decode())
                 return result["choices"][0]["message"]["content"]
         except urllib.error.HTTPError as e:
@@ -123,6 +134,8 @@ class OpenAIProvider(LLMProvider):
             "model": self.model,
             "messages": messages,
             "temperature": temperature,
+            "top_p": get_top_p(config),
+            "max_tokens": get_max_tokens(config),
         }
         if tools:
             body["tools"] = convert_tools_to_openai(tools)
@@ -130,13 +143,13 @@ class OpenAIProvider(LLMProvider):
 
         try:
             resp = httpx.post(
-                self.BASE_URL,
+                self.endpoint,
                 json=body,
                 headers={
                     "Content-Type": "application/json",
                     "Authorization": f"Bearer {self.api_key}",
                 },
-                timeout=60,
+                timeout=get_timeout(config),
             )
             resp.raise_for_status()
             result = resp.json()

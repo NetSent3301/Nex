@@ -9,6 +9,7 @@ import os
 import subprocess
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 PROVIDERS: dict[str, dict] = {
@@ -34,24 +35,28 @@ PROVIDERS: dict[str, dict] = {
         "label": "Google Gemini",
         "kind": "cloud",
         "env_var": "GEMINI_API_KEY",
+        "default_base_url": "https://generativelanguage.googleapis.com/v1beta",
         "default_model": "gemini-2.5-flash",
     },
     "openai": {
         "label": "OpenAI",
         "kind": "cloud",
         "env_var": "OPENAI_API_KEY",
+        "default_base_url": "https://api.openai.com/v1",
         "default_model": "gpt-4o",
     },
     "anthropic": {
         "label": "Anthropic Claude",
         "kind": "cloud",
         "env_var": "ANTHROPIC_API_KEY",
+        "default_base_url": "https://api.anthropic.com/v1",
         "default_model": "claude-sonnet-4-20250514",
     },
     "deepseek": {
         "label": "DeepSeek",
         "kind": "cloud",
         "env_var": "DEEPSEEK_API_KEY",
+        "default_base_url": "https://api.deepseek.com/v1",
         "default_model": "deepseek-chat",
     },
 }
@@ -89,13 +94,69 @@ def _resolve_base_url(name: str) -> str:
         return get_ollama_base_url()
     info = PROVIDERS[name]
     env = os.getenv(info["base_url_env"], "").strip() if info.get("base_url_env") else ""
-    return env.rstrip("/") or info.get("default_base_url", "")
+    if env:
+        return env.rstrip("/")
+    from storage.settings import get_settings
+
+    custom = get_settings().get("custom_api_urls", {}).get(name, "").strip()
+    return (custom or info.get("default_base_url", "")).rstrip("/")
 
 
 def _mask_key(key: str) -> str:
-    if len(key) <= 8:
+    if not key:
         return "****"
-    return f"{key[:4]}...{key[-2:]}"
+    suffix = key[-2:] if len(key) >= 2 else "*"
+    return f"configurada ✓ …{suffix}"
+
+
+_CLOUD_MODELS_PATHS = {
+    "gemini": "/models",
+    "openai": "/models",
+    "anthropic": "/models",
+    "deepseek": "/models",
+}
+
+
+def _remote_models(name: str) -> list[str]:
+    info = PROVIDERS.get(name)
+    if not info or info.get("kind") != "cloud":
+        return []
+    key = os.getenv(info["env_var"], "") if info.get("env_var") else ""
+    if not key:
+        return []
+    path = _CLOUD_MODELS_PATHS.get(name)
+    if not path:
+        return []
+    endpoint = f"{_resolve_base_url(name)}{path}"
+    if name == "gemini":
+        url = f"{endpoint}?key={urllib.parse.quote(key)}"
+        headers: dict[str, str] = {}
+    elif name == "anthropic":
+        url = endpoint
+        headers = {"x-api-key": key, "anthropic-version": "2023-06-01"}
+    else:
+        url = endpoint
+        headers = {"Authorization": f"Bearer {key}"}
+    data = _get_json(url, headers=headers, timeout=5.0)
+    if data is None:
+        return _static_models(name)
+    entries = data.get("models") or data.get("data") or []
+    models = []
+    for entry in entries:
+        if isinstance(entry, dict):
+            model = entry.get("name") or entry.get("id")
+            if model:
+                models.append(str(model).removeprefix("models/"))
+    return sorted(set(models)) or _static_models(name)
+
+
+def _static_models(name: str) -> list[str]:
+    try:
+        from llm.factory import build_provider
+
+        return list(build_provider(name).list_models())
+    except Exception:
+        return []
 
 
 def _freellm_models(base_url: str) -> list[str]:
@@ -143,12 +204,7 @@ def provider_status(name: str) -> dict:
             models = _detect_models(name, base_url)
     else:
         if configured:
-            try:
-                from llm.factory import build_provider
-
-                models = build_provider(name).list_models()
-            except Exception:
-                models = []
+            models = _remote_models(name)
 
     return {
         "name": name,
@@ -166,6 +222,34 @@ def provider_status(name: str) -> dict:
 
 def all_providers_status() -> list[dict]:
     return [provider_status(name) for name in list_providers()]
+
+
+def test_provider_connection(name: str) -> dict:
+    started = time.monotonic()
+    status = provider_status(name)
+    if not status["configured"]:
+        return {
+            "ok": False,
+            "message": f"{name} no tiene credenciales configuradas",
+            "models": [],
+            "latency_ms": 0,
+        }
+    models = list(status["models"])
+    reachable = status["reachable"]
+    if status["kind"] == "local":
+        ok = reachable is True
+        message = (
+            f"{name} responde en {status['base_url']}" if ok else f"{name} no responde"
+        )
+    else:
+        ok = bool(models)
+        message = "Conexión y autenticación correctas" if ok else "No se pudo consultar /models"
+    return {
+        "ok": ok,
+        "message": message,
+        "models": models,
+        "latency_ms": int((time.monotonic() - started) * 1000),
+    }
 
 
 def start_freellm(port: int = 3000) -> tuple[subprocess.Popen | None, str]:
@@ -223,12 +307,13 @@ def connect_provider(
 
     resolved_url = _resolve_base_url(name)
     if base_url:
+        resolved_url = base_url.rstrip("/")
         if info.get("base_url_env"):
-            resolved_url = base_url.rstrip("/")
             save_env_var(info["base_url_env"], resolved_url)
             steps.append(f"Base URL guardada en .env ({info['base_url_env']}={resolved_url})")
         else:
-            steps.append(f"⚠️ {name} no usa base URL personalizada; se ignora")
+            update_settings({"custom_api_urls": {name: resolved_url}})
+            steps.append(f"Base URL guardada en settings (custom_api_urls.{name})")
     elif name == "freellm" and not resolved_url:
         resolved_url = info["default_base_url"].rstrip("/")
 

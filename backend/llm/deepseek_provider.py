@@ -10,7 +10,10 @@ from llm.utils import (
     build_genai_response,
     convert_content_to_openai_messages,
     convert_tools_to_openai,
+    get_max_tokens,
     get_temperature,
+    get_timeout,
+    get_top_p,
 )
 
 
@@ -21,6 +24,7 @@ class DeepSeekProvider(LLMProvider):
         self,
         api_key: str | None = None,
         model: str = "deepseek-chat",
+        base_url: str | None = None,
     ) -> None:
         self.api_key = api_key or os.getenv("DEEPSEEK_API_KEY", "")
         if not self.api_key:
@@ -28,18 +32,19 @@ class DeepSeekProvider(LLMProvider):
                 "No DeepSeek API key found. Set DEEPSEEK_API_KEY in .env"
             )
         self.model = model
+        self.endpoint = (base_url or self.BASE_URL).rstrip("/")
 
     async def _post(
-        self, body: dict[str, Any], timeout: int = 120
+        self, body: dict[str, Any], timeout: int | None = None
     ) -> dict[str, Any]:
         return await async_post_json(
-            self.BASE_URL,
+            self.endpoint,
             {
                 "Content-Type": "application/json",
                 "Authorization": f"Bearer {self.api_key}",
             },
             body,
-            timeout=timeout,
+            timeout=timeout or get_timeout(),
         )
 
     async def generate(
@@ -51,6 +56,9 @@ class DeepSeekProvider(LLMProvider):
         body: dict[str, Any] = {
             "model": self.model,
             "messages": messages,
+            "temperature": get_temperature(),
+            "top_p": get_top_p(),
+            "max_tokens": get_max_tokens(),
         }
 
         if tools:
@@ -69,11 +77,14 @@ class DeepSeekProvider(LLMProvider):
         body = {
             "model": self.model,
             "messages": [{"role": "user", "content": message}],
+            "temperature": get_temperature(),
+            "top_p": get_top_p(),
+            "max_tokens": get_max_tokens(),
         }
 
         payload = json.dumps(body).encode()
         req = urllib.request.Request(
-            self.BASE_URL,
+            self.endpoint,
             data=payload,
             headers={
                 "Content-Type": "application/json",
@@ -82,7 +93,7 @@ class DeepSeekProvider(LLMProvider):
         )
 
         try:
-            with urllib.request.urlopen(req, timeout=120) as response:
+            with urllib.request.urlopen(req, timeout=get_timeout()) as response:
                 result = json.loads(response.read().decode())
                 return result["choices"][0]["message"]["content"]
         except urllib.error.HTTPError as e:
@@ -124,6 +135,8 @@ class DeepSeekProvider(LLMProvider):
             "model": self.model,
             "messages": messages,
             "temperature": temperature,
+            "top_p": get_top_p(config),
+            "max_tokens": get_max_tokens(config),
         }
         if tools:
             body["tools"] = convert_tools_to_openai(tools)
@@ -131,13 +144,13 @@ class DeepSeekProvider(LLMProvider):
 
         try:
             resp = httpx.post(
-                self.BASE_URL,
+                self.endpoint,
                 json=body,
                 headers={
                     "Content-Type": "application/json",
                     "Authorization": f"Bearer {self.api_key}",
                 },
-                timeout=120,
+                timeout=get_timeout(config),
             )
             resp.raise_for_status()
             result = resp.json()

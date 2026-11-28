@@ -6,11 +6,14 @@ import httpx
 
 from llm.provider import LLMProvider
 from llm.utils import (
+    async_post_json,
     build_genai_response,
     convert_content_to_anthropic_messages,
     convert_tools_to_anthropic,
+    get_max_tokens,
     get_temperature,
-    async_post_json,
+    get_timeout,
+    get_top_p,
 )
 
 
@@ -21,6 +24,7 @@ class AnthropicProvider(LLMProvider):
         self,
         api_key: str | None = None,
         model: str = "claude-sonnet-4-20250514",
+        base_url: str | None = None,
     ) -> None:
         self.api_key = api_key or os.getenv("ANTHROPIC_API_KEY", "")
         if not self.api_key:
@@ -28,19 +32,20 @@ class AnthropicProvider(LLMProvider):
                 "No Anthropic API key found. Set ANTHROPIC_API_KEY in .env"
             )
         self.model = model
+        self.endpoint = (base_url or self.BASE_URL).rstrip("/")
 
     async def _post(
-        self, body: dict[str, Any], timeout: int = 120
+        self, body: dict[str, Any], timeout: int | None = None
     ) -> dict[str, Any]:
         return await async_post_json(
-            self.BASE_URL,
+            self.endpoint,
             {
                 "Content-Type": "application/json",
                 "x-api-key": self.api_key,
                 "anthropic-version": "2023-06-01",
             },
             body,
-            timeout=timeout,
+            timeout=timeout or get_timeout(),
         )
 
     async def generate(
@@ -51,7 +56,9 @@ class AnthropicProvider(LLMProvider):
 
         body: dict[str, Any] = {
             "model": self.model,
-            "max_tokens": 8192,
+            "max_tokens": get_max_tokens(),
+            "temperature": get_temperature(),
+            "top_p": get_top_p(),
             "messages": messages,
         }
 
@@ -69,13 +76,15 @@ class AnthropicProvider(LLMProvider):
 
         body = {
             "model": self.model,
-            "max_tokens": 8192,
+            "max_tokens": get_max_tokens(),
+            "temperature": get_temperature(),
+            "top_p": get_top_p(),
             "messages": [{"role": "user", "content": message}],
         }
 
         payload = json.dumps(body).encode()
         req = urllib.request.Request(
-            self.BASE_URL,
+            self.endpoint,
             data=payload,
             headers={
                 "Content-Type": "application/json",
@@ -85,7 +94,7 @@ class AnthropicProvider(LLMProvider):
         )
 
         try:
-            with urllib.request.urlopen(req, timeout=120) as response:
+            with urllib.request.urlopen(req, timeout=get_timeout()) as response:
                 result = json.loads(response.read().decode())
                 content = result.get("content", [])
                 text_parts = [c["text"] for c in content if c["type"] == "text"]
@@ -126,8 +135,9 @@ class AnthropicProvider(LLMProvider):
 
         body: dict[str, Any] = {
             "model": self.model,
-            "max_tokens": 8192,
+            "max_tokens": get_max_tokens(config),
             "temperature": temperature,
+            "top_p": get_top_p(config),
             "messages": messages,
         }
         if system:
@@ -139,14 +149,14 @@ class AnthropicProvider(LLMProvider):
 
         try:
             resp = httpx.post(
-                self.BASE_URL,
+                self.endpoint,
                 json=body,
                 headers={
                     "Content-Type": "application/json",
                     "x-api-key": self.api_key,
                     "anthropic-version": "2023-06-01",
                 },
-                timeout=120,
+                timeout=get_timeout(config),
             )
             resp.raise_for_status()
             result = resp.json()

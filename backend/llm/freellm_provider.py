@@ -10,7 +10,10 @@ from llm.utils import (
     build_genai_response,
     convert_content_to_openai_messages,
     convert_tools_to_openai,
+    get_max_tokens,
     get_temperature,
+    get_timeout,
+    get_top_p,
 )
 
 FREELM_DEFAULT_BASE_URL = "http://localhost:3000/v1"
@@ -33,7 +36,7 @@ class FreeLLMProvider(LLMProvider):
         return f"{self.base_url}/{path.lstrip('/')}"
 
     async def _post(
-        self, body: dict[str, Any], timeout: int = 120
+        self, body: dict[str, Any], timeout: int | None = None
     ) -> dict[str, Any]:
         return await async_post_json(
             self._build_url("chat/completions"),
@@ -42,7 +45,7 @@ class FreeLLMProvider(LLMProvider):
                 "Authorization": f"Bearer {self.api_key}",
             },
             body,
-            timeout=timeout,
+            timeout=timeout or get_timeout(),
         )
 
     async def generate(
@@ -53,6 +56,9 @@ class FreeLLMProvider(LLMProvider):
             "messages": messages
             if isinstance(messages, list)
             else [{"role": "user", "content": messages}],
+            "temperature": get_temperature(),
+            "top_p": get_top_p(),
+            "max_tokens": get_max_tokens(),
         }
 
         if tools:
@@ -69,6 +75,9 @@ class FreeLLMProvider(LLMProvider):
         body = {
             "model": self.model,
             "messages": [{"role": "user", "content": message}],
+            "temperature": get_temperature(),
+            "top_p": get_top_p(),
+            "max_tokens": get_max_tokens(),
         }
 
         payload = json.dumps(body).encode()
@@ -82,7 +91,7 @@ class FreeLLMProvider(LLMProvider):
         )
 
         try:
-            with urllib.request.urlopen(req, timeout=120) as response:
+            with urllib.request.urlopen(req, timeout=get_timeout()) as response:
                 result = json.loads(response.read().decode())
                 return result["choices"][0]["message"]["content"]
         except urllib.error.HTTPError as e:
@@ -124,6 +133,8 @@ class FreeLLMProvider(LLMProvider):
             "model": self.model,
             "messages": messages,
             "temperature": temperature,
+            "top_p": get_top_p(config),
+            "max_tokens": get_max_tokens(config),
         }
         if tools:
             body["tools"] = convert_tools_to_openai(tools)
@@ -137,7 +148,7 @@ class FreeLLMProvider(LLMProvider):
                     "Content-Type": "application/json",
                     "Authorization": f"Bearer {self.api_key}",
                 },
-                timeout=120,
+                timeout=get_timeout(config),
             )
             resp.raise_for_status()
             result = resp.json()

@@ -131,3 +131,8 @@ async def delete_session_history(session_id: str) -> dict:
     deleted = os.path.exists(history_file)
     clear_history(safe_id)
     return {"success": True, "deleted": 1 if deleted else 0, "session_id": safe_id}
+
+
+@router.delete("/api/v1/sessions/{session_id}")
+async def delete_session(session_id: str) -> dict:
+    return await delete_session_history(session_id)

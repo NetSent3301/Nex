@@ -52,8 +52,11 @@ def _validate_request(request: ChatRequest) -> None:
 
 
 def _build_history(request: ChatRequest) -> list[Any]:
+    settings = get_settings()
     historial_previo = trim_messages(
-        load_chat_history(request.session_id), MAX_HISTORY_MESSAGES
+        load_chat_history(request.session_id),
+        MAX_HISTORY_MESSAGES,
+        max_tokens=settings["context_size"] * 1000,
     )
 
     user_parts = [types.Part.from_text(text=request.message)]
@@ -70,10 +73,18 @@ def _build_history(request: ChatRequest) -> list[Any]:
 
 
 def _build_config(system_instruction: str, tools_metadata: list[dict]) -> Any:
+    settings = get_settings()
+    custom_url = settings.get("custom_api_urls", {}).get("gemini", "")
+    http_options = types.HttpOptions(
+        base_url=custom_url or None, timeout=settings["timeout"]
+    )
     return types.GenerateContentConfig(
         system_instruction=system_instruction,
         tools=tools_metadata,
-        temperature=0.2,
+        temperature=settings["temperature"],
+        top_p=settings["top_p"],
+        max_output_tokens=settings["max_tokens"],
+        http_options=http_options,
     )
 
 
@@ -127,7 +138,7 @@ def chat(request: ChatRequest) -> ChatResponse:
         raise HTTPException(status_code=500, detail=f"Error del proveedor LLM: {e}")
 
     explanations: list[str] = []
-    for iteration in range(MAX_ITERATIONS):
+    for iteration in range(get_settings()["max_tool_calls"]):
         if not response.function_calls:
             try:
                 chat_history.append(response.candidates[0].content)
@@ -212,7 +223,7 @@ async def chat_stream(request: ChatRequest):
             yield "event: done\ndata: {}\n\n"
             return
 
-        for iteration in range(MAX_ITERATIONS):
+        for iteration in range(get_settings()["max_tool_calls"]):
             if not response.function_calls:
                 try:
                     chat_history.append(response.candidates[0].content)

@@ -1,36 +1,140 @@
 import json
 import os
+import tempfile
+from typing import Any
 
-from dotenv import load_dotenv
+from dotenv import load_dotenv, set_key, unset_key
+from pydantic import ValidationError
 
-SETTINGS_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".nex_settings.json")
-ENV_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), ".env")
+from config.settings import NexSettings
 
-# Autoritativo: cualquier proceso que use settings carga las API keys de .env
-# (load_dotenv no sobreescribe variables ya presentes en el entorno).
+_BACKEND_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SETTINGS_FILE = os.path.join(_BACKEND_DIR, ".nex_settings.json")
+ENV_FILE = os.path.join(_BACKEND_DIR, ".env")
+
 load_dotenv(ENV_FILE)
 
+ENV_PROVIDERS = {
+    "gemini": "GEMINI_API_KEY",
+    "openai": "OPENAI_API_KEY",
+    "anthropic": "ANTHROPIC_API_KEY",
+    "deepseek": "DEEPSEEK_API_KEY",
+    "freellm": "FREELM_API_KEY",
+}
 
-def _load_all() -> dict:
-    if not os.path.exists(SETTINGS_FILE):
+MANAGED_KEY_PREFIXES = (
+    "GEMINI_API_KEY",
+    "OPENAI_API_KEY",
+    "ANTHROPIC_API_KEY",
+    "DEEPSEEK_API_KEY",
+    "FREELM_API_KEY",
+)
+
+
+def _settings_path() -> str:
+    return os.environ.get("NEX_SETTINGS_FILE") or SETTINGS_FILE
+
+
+def _env_path() -> str:
+    return os.environ.get("NEX_ENV_FILE") or ENV_FILE
+
+
+def invalidate_settings_cache() -> None:
+    return None
+
+
+def _load_raw() -> dict[str, Any]:
+    path = _settings_path()
+    if not os.path.exists(path):
         return {}
     try:
-        with open(SETTINGS_FILE, "r", encoding="utf-8") as f:
-            return json.load(f)
-    except (json.JSONDecodeError, FileNotFoundError):
-        return {}
+        with open(path, "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (json.JSONDecodeError, OSError) as exc:
+        raise RuntimeError(f"No se pudo leer {path}: {exc}") from exc
+    if not isinstance(data, dict):
+        raise RuntimeError(f"Formato inválido en {path}: se esperaba un objeto JSON")
+    return data
 
 
-def _save_all(data: dict) -> None:
-    with open(SETTINGS_FILE, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=4, ensure_ascii=False)
+def _validate_update(key: str, value: Any) -> None:
+    if key not in NexSettings.model_fields:
+        raise ValueError(f"Setting desconocido: {key}")
+    if key == "custom_api_urls" and isinstance(value, dict):
+        cleaned = {name: url for name, url in value.items() if url is not None and url != ""}
+        NexSettings.model_validate({"custom_api_urls": cleaned})
+        return
+    NexSettings.model_validate({key: value})
+
+
+def _parse_settings(raw: dict[str, Any]) -> NexSettings:
+    try:
+        return NexSettings.model_validate(raw)
+    except ValidationError:
+        valid: dict[str, Any] = {}
+        for name in NexSettings.model_fields:
+            if name not in raw:
+                continue
+            try:
+                parsed = NexSettings.model_validate({name: raw[name]})
+                valid[name] = getattr(parsed, name)
+            except ValidationError:
+                continue
+        return NexSettings.model_validate(valid)
+
+
+def _save_raw(data: dict[str, Any]) -> None:
+    path = _settings_path()
+    directory = os.path.dirname(path) or "."
+    os.makedirs(directory, exist_ok=True)
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=directory, prefix=".nex_settings-", delete=False
+        ) as handle:
+            json.dump(data, handle, indent=4, ensure_ascii=False)
+            handle.flush()
+            os.fsync(handle.fileno())
+            tmp_path = handle.name
+        os.replace(tmp_path, path)
+    except OSError as exc:
+        raise RuntimeError(f"No se pudo escribir {path}: {exc}") from exc
+
+
+def get_settings() -> dict[str, Any]:
+    return _parse_settings(_load_raw()).model_dump()
+
+
+def update_settings(updates: dict[str, Any]) -> dict[str, Any]:
+    merged = _load_raw()
+    for key, value in updates.items():
+        if key not in NexSettings.model_fields or value is None:
+            continue
+        _validate_update(key, value)
+        if key == "custom_api_urls" and isinstance(value, dict):
+            current = dict(merged.get("custom_api_urls") or {})
+            for name, url in value.items():
+                if url is None or url == "":
+                    current.pop(name, None)
+                else:
+                    current[name] = url
+            merged[key] = current
+        else:
+            merged[key] = value
+    parsed = _parse_settings(merged)
+    _save_raw(parsed.model_dump())
+    return parsed.model_dump()
+
+
+def reset_settings() -> dict[str, Any]:
+    _save_raw({})
+    return get_settings()
 
 
 def save_workspace_path(path: str) -> str:
+    if not os.path.isdir(path):
+        raise ValueError(f"La ruta no es un directorio: {path}")
     absolute_path = os.path.abspath(path)
-    data = _load_all()
-    data["workspace_path"] = absolute_path
-    _save_all(data)
+    update_settings({"workspace_path": absolute_path})
     return absolute_path
 
 
@@ -38,154 +142,63 @@ def get_workspace_path() -> str | None:
     env_path = os.environ.get("NEX_WORKSPACE")
     if env_path:
         return os.path.abspath(env_path)
-    data = _load_all()
-    return data.get("workspace_path")
+    path = get_settings().get("workspace_path")
+    return str(path) if path else None
 
 
-def get_settings() -> dict:
-    data = _load_all()
-    return {
-        "provider": data.get("provider", "gemini"),
-        "model": data.get("model", "gemini-2.5-flash"),
-        "temperature": data.get("temperature", 0.7),
-        "max_tokens": data.get("max_tokens", 8192),
-        "top_p": data.get("top_p", 0.95),
-        "workspace_path": data.get("workspace_path", ""),
-        "interface_radius": data.get("interface_radius", 12),
-        "theme": data.get("theme", "dark"),
-        "language": data.get("language", "es"),
-        "font_size": data.get("font_size", 14),
-        "animations_enabled": data.get("animations_enabled", True),
-        "compact_mode": data.get("compact_mode", False),
-        "orb_animation": data.get("orb_animation", True),
-        "send_mode": data.get("send_mode", "enter"),
-        "auto_scroll": data.get("auto_scroll", True),
-        "show_timestamps": data.get("show_timestamps", False),
-        "syntax_highlighting": data.get("syntax_highlighting", True),
-        "custom_api_urls": data.get("custom_api_urls", {}),
-        "system_prompt": data.get("system_prompt", ""),
-        "max_tool_calls": data.get("max_tool_calls", 10),
-        "max_sessions": data.get("max_sessions", 50),
-        "context_size": data.get("context_size", 32),
-        "timeout": data.get("timeout", 60),
-        "auto_save_interval": data.get("auto_save_interval", 60),
-        "sidebar_width": data.get("sidebar_width", 270),
-        "accent_color": data.get("accent_color", "#6366f1"),
-        "font_family": data.get("font_family", "'Inter', system-ui, -apple-system, sans-serif"),
-        "sidebar_visible": data.get("sidebar_visible", True),
-        "auto_title": data.get("auto_title", True),
-        "confirm_delete": data.get("confirm_delete", True),
-        "explain_mode": data.get("explain_mode", True),
-        "scan_allowlist": data.get("scan_allowlist", "127.0.0.1"),
-    }
-
-
-def update_settings(updates: dict) -> dict:
-    data = _load_all()
-    allowed = {
-        "provider", "model", "temperature", "max_tokens", "top_p",
-        "interface_radius", "theme", "language", "font_size",
-        "animations_enabled", "compact_mode", "orb_animation",
-        "send_mode", "auto_scroll",
-        "show_timestamps", "syntax_highlighting",
-        "custom_api_urls", "system_prompt", "max_tool_calls",
-        "max_sessions", "context_size", "timeout",
-        "auto_save_interval",
-        "sidebar_width",
-        "accent_color",
-        "font_family",
-        "sidebar_visible",
-        "auto_title",
-        "confirm_delete",
-        "explain_mode", "scan_allowlist",
-    }
-    for key, value in updates.items():
-        if key not in allowed or value is None:
-            continue
-        if key == "custom_api_urls" and isinstance(value, dict):
-            merged = dict(data.get("custom_api_urls") or {})
-            merged.update(value)
-            data[key] = merged
-        else:
-            data[key] = value
-    _save_all(data)
-    return get_settings()
+def _normalize_env_key(key: str) -> str | None:
+    if key in ENV_PROVIDERS:
+        return ENV_PROVIDERS[key]
+    if key in MANAGED_KEY_PREFIXES or key.startswith("GEMINI_API_KEY_"):
+        return key
+    if any(key.startswith(prefix + "_") for prefix in MANAGED_KEY_PREFIXES):
+        return key
+    return None
 
 
 def save_env_var(key: str, value: str) -> str:
-    """Persiste una variable de entorno en backend/.env y la inyecta en el proceso."""
-    existing: dict[str, str] = {}
-    if os.path.exists(ENV_FILE):
-        with open(ENV_FILE, "r", encoding="utf-8") as f:
-            for line in f:
-                line = line.strip()
-                if "=" in line and not line.startswith("#"):
-                    k, v = line.split("=", 1)
-                    existing[k.strip()] = v.strip()
-    existing[key] = value
-    os.makedirs(os.path.dirname(ENV_FILE), exist_ok=True)
-    with open(ENV_FILE, "w", encoding="utf-8") as f:
-        for k, v in existing.items():
-            f.write(f"{k}={v}\n")
-    os.environ[key] = value
+    env_key = _normalize_env_key(key) or key
+    path = _env_path()
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    if value == "":
+        unset_key(path, env_key)
+        os.environ.pop(env_key, None)
+        return value
+    set_key(path, env_key, value, quote_mode="never")
+    os.environ[env_key] = value
     return value
 
 
-def save_api_keys(keys: dict[str, str]) -> dict[str, bool]:
-    results = {}
-    lines = []
-    env_providers = {
-        "gemini": "GEMINI_API_KEY",
-        "openai": "OPENAI_API_KEY",
-        "anthropic": "ANTHROPIC_API_KEY",
-        "deepseek": "DEEPSEEK_API_KEY",
-        "freellm": "FREELM_API_KEY",
-    }
-
-    if os.path.exists(ENV_FILE):
-        with open(ENV_FILE, "r", encoding="utf-8") as f:
-            lines = f.readlines()
-    else:
-        lines = []
-
-    existing = {}
-    for line in lines:
-        line = line.strip()
-        if "=" in line and not line.startswith("#"):
-            k, v = line.split("=", 1)
-            existing[k.strip()] = v.strip()
-
+def save_api_keys(keys: dict[str, str | None]) -> dict[str, bool]:
+    results: dict[str, bool] = {}
+    path = _env_path()
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     for provider, key in keys.items():
-        if not key:
-            continue
-        env_var = env_providers.get(provider)
-        if env_var:
-            existing[env_var] = key
-            results[provider] = True
-        else:
+        env_key = _normalize_env_key(provider)
+        if not env_key:
             results[provider] = False
-
-    new_lines = []
-    for k, v in existing.items():
-        new_lines.append(f"{k}={v}\n")
-
-    os.makedirs(os.path.dirname(ENV_FILE), exist_ok=True)
-    with open(ENV_FILE, "w", encoding="utf-8") as f:
-        f.writelines(new_lines)
-
-    os.environ.update({k: v for k, v in existing.items()})
+            continue
+        if not key:
+            unset_key(path, env_key)
+            os.environ.pop(env_key, None)
+            results[provider] = True
+            continue
+        set_key(path, env_key, key, quote_mode="never")
+        os.environ[env_key] = key
+        results[provider] = True
     return results
 
 
 def get_provider_api_key(provider: str) -> str:
-    env_map = {
-        "gemini": "GEMINI_API_KEY",
-        "openai": "OPENAI_API_KEY",
-        "anthropic": "ANTHROPIC_API_KEY",
-        "deepseek": "DEEPSEEK_API_KEY",
-        "freellm": "FREELM_API_KEY",
-    }
-    env_var = env_map.get(provider)
+    env_var = ENV_PROVIDERS.get(provider, "")
+    return os.getenv(env_var, "") if env_var else ""
+
+
+def get_provider_api_keys(provider: str) -> list[str]:
+    env_var = ENV_PROVIDERS.get(provider)
     if not env_var:
-        return ""
-    return os.getenv(env_var, "")
+        return []
+    keys = [os.getenv(env_var, "")]
+    if provider == "gemini":
+        keys.extend(os.getenv(f"{env_var}_{suffix}", "") for suffix in ("1", "2", "BACKUP"))
+    return [key for key in keys if key]

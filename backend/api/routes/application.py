@@ -8,6 +8,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from api.routes.chat import router as chat_router
+from api.routes.providers import router as providers_router
 from api.routes.settings import router as settings_router
 from api.routes.system import router as system_router
 from api.security import NexTokenMiddleware
@@ -36,6 +37,7 @@ def create_app() -> FastAPI:
 
     app.include_router(system_router)
     app.include_router(settings_router)
+    app.include_router(providers_router)
     app.include_router(chat_router)
     return app
 

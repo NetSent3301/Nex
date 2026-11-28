@@ -239,15 +239,60 @@ def convert_content_to_anthropic_messages(
     return system, messages
 
 
-def get_temperature(config=None) -> float:
-    if config and hasattr(config, "temperature") and config.temperature is not None:
-        return config.temperature
-    try:
-        from storage.settings import get_settings
+def _stored_generation_values() -> dict[str, float | int | str]:
+    from storage.settings import get_settings
 
-        return get_settings().get("temperature", 0.7)
-    except Exception:
-        return 0.7
+    settings = get_settings()
+    return {
+        "temperature": settings["temperature"],
+        "top_p": settings["top_p"],
+        "max_tokens": settings["max_tokens"],
+        "timeout": settings["timeout"],
+    }
+
+
+def _config_value(config: Any, name: str) -> Any:
+    if config is None:
+        return None
+    value = getattr(config, name, None)
+    return value
+
+
+def get_temperature(config=None) -> float:
+    configured = _config_value(config, "temperature")
+    if configured is not None:
+        return float(configured)
+    return float(_stored_generation_values()["temperature"])
+
+
+def get_top_p(config=None) -> float:
+    configured = _config_value(config, "top_p")
+    if configured is not None:
+        return float(configured)
+    return float(_stored_generation_values()["top_p"])
+
+
+def get_max_tokens(config=None) -> int:
+    configured = _config_value(config, "max_tokens") or _config_value(config, "max_output_tokens")
+    if configured is not None:
+        return int(configured)
+    return int(_stored_generation_values()["max_tokens"])
+
+
+def get_timeout(config=None) -> int:
+    configured = _config_value(config, "timeout")
+    if configured is not None:
+        return int(configured)
+    return int(_stored_generation_values()["timeout"])
+
+
+def resolve_provider_base_url(provider: str, explicit: str | None = None) -> str:
+    if explicit:
+        return explicit.rstrip("/")
+    from storage.settings import get_settings
+
+    custom = get_settings().get("custom_api_urls", {}).get(provider, "")
+    return custom.rstrip("/") if custom else ""
 
 
 async def async_post_json(

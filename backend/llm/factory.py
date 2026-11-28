@@ -12,11 +12,13 @@ def build_provider(name: str | None = None, model: str | None = None):
     Si `name` o `model` no se pasan, se leen de `get_settings()`. Los providers
     cloud lanzan ValueError si no hay API key configurada.
     """
+    from llm.utils import resolve_provider_base_url
     from storage.settings import get_settings
 
     settings = get_settings()
     provider_name = name or settings.get("provider", "gemini")
     selected_model = model or settings.get("model", "")
+    custom_url = resolve_provider_base_url(provider_name)
 
     if provider_name == "ollama" or provider_name.startswith("ollama/"):
         from llm.ollama_provider import OllamaProvider, detect_ollama_models
@@ -29,23 +31,30 @@ def build_provider(name: str | None = None, model: str | None = None):
     if provider_name == "openai":
         from llm.openai_provider import OpenAIProvider
 
-        return OpenAIProvider(model=selected_model or "gpt-4o")
+        return OpenAIProvider(model=selected_model or "gpt-4o", base_url=custom_url or None)
 
     if provider_name == "anthropic":
         from llm.anthropic_provider import AnthropicProvider
 
-        return AnthropicProvider(model=selected_model or "claude-sonnet-4-20250514")
+        return AnthropicProvider(
+            model=selected_model or "claude-sonnet-4-20250514",
+            base_url=custom_url or None,
+        )
 
     if provider_name == "deepseek":
         from llm.deepseek_provider import DeepSeekProvider
 
-        return DeepSeekProvider(model=selected_model or "deepseek-chat")
+        return DeepSeekProvider(
+            model=selected_model or "deepseek-chat", base_url=custom_url or None
+        )
 
     if provider_name == "freellm":
         from llm.freellm_provider import FreeLLMProvider
 
-        return FreeLLMProvider(model=selected_model or "auto")
+        return FreeLLMProvider(model=selected_model or "auto", base_url=custom_url or None)
 
     from llm.gemini import GeminiProvider
 
-    return GeminiProvider(model=selected_model or "gemini-2.5-flash")
+    return GeminiProvider(
+        model=selected_model or "gemini-2.5-flash", base_url=custom_url or None
+    )

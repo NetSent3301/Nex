@@ -93,6 +93,14 @@ def build_system_prompt(workspace_root: str | None = None, language: str | None 
             "usa list_files o find_files."
         )
 
+    from storage.settings import get_settings
+
+    extra_instructions = get_settings().get("system_prompt", "").strip()
+    if extra_instructions:
+        blocks.append(
+            "[INSTRUCCIONES ADICIONALES DEL USUARIO]\n" + extra_instructions
+        )
+
     return prompt + "\n\n" + "\n\n".join(blocks)
 
 

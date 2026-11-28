@@ -1,6 +1,7 @@
 import os
 import random
 import time
+from typing import Any
 
 from dotenv import load_dotenv
 from google import genai
@@ -9,6 +10,7 @@ from google.genai import types
 from config.loader import build_system_prompt
 from llm.key_manager import APIKeyManager
 from llm.provider import LLMProvider
+from llm.utils import get_max_tokens, get_temperature, get_timeout, get_top_p
 
 load_dotenv(os.path.join(os.path.dirname(os.path.dirname(__file__)), ".env"))
 
@@ -24,6 +26,7 @@ class GeminiProvider(LLMProvider):
         api_key: str | None = None,
         model: str = "gemini-2.5-flash",
         key_manager: APIKeyManager | None = None,
+        base_url: str | None = None,
     ) -> None:
         self._key_manager = key_manager
         if not self._key_manager:
@@ -34,6 +37,20 @@ class GeminiProvider(LLMProvider):
         self._client: genai.Client | None = None
         self._client_key: str | None = None
         self.model = model
+        self.base_url = base_url or ""
+
+    def _config_kwargs(self, system_instruction: str | None = None) -> dict[str, Any]:
+        kwargs: dict[str, Any] = {
+            "temperature": get_temperature(),
+            "top_p": get_top_p(),
+            "max_output_tokens": get_max_tokens(),
+        }
+        if system_instruction is not None:
+            kwargs["system_instruction"] = system_instruction
+        kwargs["http_options"] = types.HttpOptions(
+            base_url=self.base_url or None, timeout=get_timeout()
+        )
+        return kwargs
 
     @property
     def client(self) -> genai.Client:
@@ -108,10 +125,7 @@ class GeminiProvider(LLMProvider):
         return self._call_with_retry(call, max_retries=max_retries)
 
     async def generate(self, messages: list[dict] | str, tools: list[dict] | None = None):
-        config_args = {
-            "system_instruction": get_system_prompt(),
-            "temperature": 0.2,
-        }
+        config_args = self._config_kwargs(get_system_prompt())
         if tools:
             config_args["tools"] = tools
 
@@ -127,7 +141,7 @@ class GeminiProvider(LLMProvider):
         return self._call_with_retry(call)
 
     def generate_sync(self, message: str) -> str:
-        config = types.GenerateContentConfig(system_instruction=get_system_prompt())
+        config = types.GenerateContentConfig(**self._config_kwargs(get_system_prompt()))
 
         def call():
             return self.client.models.generate_content(
@@ -142,7 +156,7 @@ class GeminiProvider(LLMProvider):
     def generate_with_image(self, prompt: str, image_base64: str, mime_type: str = "image/png") -> str:
         import base64
         img_bytes = base64.b64decode(image_base64)
-        config = types.GenerateContentConfig(system_instruction=get_system_prompt())
+        config = types.GenerateContentConfig(**self._config_kwargs(get_system_prompt()))
 
         def call():
             return self.client.models.generate_content(

@@ -551,14 +551,15 @@ def run_chat(args):
 
     console = Console(highlight=False)
 
+    cli_settings = get_settings()
     ws = get_workspace_path()
     if not ws:
         print(f"\n{R}❌ No hay Workspace activo. Configuralo con: {B}nex set-workspace <ruta>{R}  o  export NEX_WORKSPACE=<ruta>{RS}")
         return
 
     banner()
-    active_provider = getattr(args, "provider", None) or get_settings().get("provider", "gemini")
-    active_model = getattr(args, "model", None) or get_settings().get("model", "(auto)")
+    active_provider = getattr(args, "provider", None) or cli_settings.get("provider", "gemini")
+    active_model = getattr(args, "model", None) or cli_settings.get("model", "(auto)")
     print(f"\n  {G}Workspace:{W} {ws}{RS}")
     print(f"  {G}IA:{W} {active_provider} · {active_model}{RS}")
     print(f"  {C}Escribe '/help' para ver todos los comandos, 'exit' para salir.{RS}")
@@ -582,7 +583,7 @@ def run_chat(args):
     for _noisy in ("httpx", "httpcore", "urllib3", "openai", "anthropic", "google"):
         logging.getLogger(_noisy).setLevel(logging.WARNING)
 
-    lang = get_settings().get("language", "es")
+    lang = cli_settings.get("language", "es")
     base_system_prompt = build_system_prompt(workspace_root=ws, language=lang)
     goal = None
 
@@ -594,7 +595,11 @@ def run_chat(args):
     run_hooks("session_start", workspace=ws, lang=lang, goal=goal)
 
     historial_previo = load_chat_history("cli", workspace=ws)
-    historial_previo = trim_messages(historial_previo, MAX_HISTORY_MESSAGES)
+    historial_previo = trim_messages(
+        historial_previo,
+        MAX_HISTORY_MESSAGES,
+        max_tokens=cli_settings["context_size"] * 1000,
+    )
     chat_history = list(historial_previo)
 
     if historial_previo:
@@ -707,15 +712,23 @@ def run_chat(args):
         chat_history.append(types.Content(role="user", parts=[types.Part.from_text(text=user_text)]))
         run_hooks("turn_start", user_text=user_text)
 
+        custom_url = cli_settings.get("custom_api_urls", {}).get(
+            active_provider.split("/", 1)[0], ""
+        )
         config = types.GenerateContentConfig(
             system_instruction=make_system_prompt(),
             tools=registry.get_all_tools_metadata(),
-            temperature=0.2,
+            temperature=cli_settings["temperature"],
+            top_p=cli_settings["top_p"],
+            max_output_tokens=cli_settings["max_tokens"],
+            http_options=types.HttpOptions(
+                base_url=custom_url or None, timeout=cli_settings["timeout"]
+            ),
         )
 
         tool_calls = 0
         try:
-            for _ in range(MAX_ITERATIONS):
+            for _ in range(cli_settings["max_tool_calls"]):
                 spinner.start("Pensando...")
                 try:
                     parts, function_calls, header_printed, text = ask(chat_history, config)
