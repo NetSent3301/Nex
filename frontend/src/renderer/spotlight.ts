@@ -52,7 +52,7 @@ export function renderSpotlightList(filter: string): void {
   const html = items.map((s) =>
     `<div class="spotlight-item" data-id="${s.id}">
       <span>${escapeHtml(s.title)}</span>
-      <span class="text-[11px] text-white/20">${s.messages.length} msgs</span>
+      <span class="text-[11px] text-white/20">${s.messages.length} ${escapeHtml(t("spotlight.msgs", "msgs"))}</span>
     </div>`
   ).join("");
 

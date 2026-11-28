@@ -1,9 +1,10 @@
 import { marked } from "marked";
+import hljs from "highlight.js/lib/common";
 import { t } from "../i18n/index";
-import { API_BASE, apiFetch } from "./api";
-import { $, escapeHtml, sanitizeHtml } from "./ui";
+import { API_BASE, apiDelete, apiFetch } from "./api";
+import { $, escapeHtml, generateId, isSafeImageMime, sanitizeHtml } from "./ui";
 import {
-  getActiveSession, getActiveSessionId, getSessions,
+  getActiveSession, getActiveSessionId,
   renderSidebar, showWelcome, hideWelcome, persistState,
 } from "./sessions";
 import { emitOrb } from "./orb-engine";
@@ -15,9 +16,15 @@ const stopBtn = $<HTMLButtonElement>("stop-btn");
 
 let isSending: boolean = false;
 let streamAbortController: AbortController | null = null;
+let activeStreamSessionId: string | null = null;
+
+function shouldAutoScroll(): boolean {
+  const el = document.getElementById("setting-auto-scroll") as HTMLInputElement | null;
+  return el?.checked !== false;
+}
 
 function scrollToBottom(): void {
-  chatContainerEl.scrollTop = chatContainerEl.scrollHeight;
+  if (shouldAutoScroll()) chatContainerEl.scrollTop = chatContainerEl.scrollHeight;
 }
 
 export function renderMessages(): void {
@@ -27,17 +34,18 @@ export function renderMessages(): void {
   hideWelcome();
   chatContainerEl.innerHTML = session.messages
     .map((m, index) => {
-      let content = m.role === "assistant" ? renderMarkdown(m.text) : escapeHtml(m.text);
-      if (m.image_data && m.image_mime) {
-        const imgHtml = `<img class="msg-image" src="data:${m.image_mime};base64,${m.image_data}" alt="attached image" />`;
-        content = m.text.trim() ? content + imgHtml : imgHtml;
-      }
+      const content = m.role === "assistant" ? renderMarkdown(m.text) : escapeHtml(m.text);
+      const safeMime = m.image_mime && isSafeImageMime(m.image_mime) ? m.image_mime : null;
+      const imageHtml = m.image_data && safeMime
+        ? `<img class="msg-image" src="data:${safeMime};base64,${m.image_data}" alt="${escapeHtml(t("chat.imageAlt", "attached image"))}" />`
+        : "";
+      const body = m.text.trim() ? content + imageHtml : imageHtml;
       const avatarSvg = m.role === "assistant"
         ? `<svg class="w-[17px] h-[17px]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a2 2 0 0 1 2 2v2a2 2 0 0 1-2 2 2 2 0 0 1-2-2V4a2 2 0 0 1 2-2z"/><path d="M6.12 9.24a2 2 0 1 1 2.83-2.83l1.41 1.41a2 2 0 1 1-2.83 2.83z"/><path d="M2 12a2 2 0 0 1 2-2h2a2 2 0 0 1 0 4H4a2 2 0 0 1-2-2z"/><path d="M9 19a2 2 0 1 1 2.83-2.83l1.41 1.41A2 2 0 1 1 9 19zm8.88-9.76a2 2 0 1 1-2.83-2.83l1.41 1.41a2 2 0 1 1 2.83 2.83z"/><path d="M16 12a2 2 0 0 1 2-2h2a2 2 0 0 1 0 4h-2a2 2 0 0 1-2-2zm-3 7a2 2 0 1 1-2.83 2.83l-1.41-1.41A2 2 0 1 1 13 19z"/></svg>`
         : `<svg class="w-[17px] h-[17px]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>`;
 
       const copyBtnHtml = m.role === "assistant"
-        ? `<button class="copy-msg-btn" data-index="${index}" title="${t("chat.copyResponse", "Copy response")}">
+        ? `<button class="copy-msg-btn" data-index="${index}" title="${escapeHtml(t("chat.copyResponse", "Copy response"))}">
             <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
            </button>`
         : "";
@@ -50,7 +58,7 @@ export function renderMessages(): void {
               <span class="message-sender ${m.role}">${m.role === "assistant" ? t("chat.nex", "Nex") : t("chat.you", "You")}</span>
               ${copyBtnHtml}
             </div>
-            <div class="message-bubble ${m.role}">${content}</div>
+            <div class="message-bubble ${m.role}">${body}</div>
           </div>
         </div>`;
     })
@@ -62,7 +70,10 @@ export function renderMessages(): void {
 export function appendMessage(role: "user" | "assistant", text: string, imageData?: string, imageMime?: string): void {
   const session = getActiveSession();
   if (!session) return;
-  session.messages.push({ role, text, timestamp: Date.now(), image_data: imageData, image_mime: imageMime });
+  const image = imageData && imageMime && isSafeImageMime(imageMime)
+    ? { image_data: imageData, image_mime: imageMime }
+    : {};
+  session.messages.push({ role, text, timestamp: Date.now(), ...image });
   session.updatedAt = Date.now();
   hideWelcome();
   renderMessages();
@@ -92,8 +103,7 @@ function showLoading(): void {
 }
 
 function removeLoading(): void {
-  const el = document.getElementById("loading-msg");
-  if (el) el.remove();
+  document.getElementById("loading-msg")?.remove();
 }
 
 function showStreamingUI(): HTMLElement {
@@ -117,7 +127,7 @@ function showStreamingUI(): HTMLElement {
 }
 
 function addToolCard(tool: string, args: Record<string, unknown>, description?: string): string {
-  const id = "tool-" + Date.now() + "-" + Math.random().toString(36).slice(2, 6);
+  const id = "tool-" + generateId();
   const argsPreview = Object.entries(args)
     .filter(([k]) => k !== "workspace_root")
     .map(([k, v]) => `${k}: ${String(v).slice(0, 60)}`)
@@ -132,12 +142,19 @@ function addToolCard(tool: string, args: Record<string, unknown>, description?: 
   card.innerHTML = `
     <div class="tool-call-header">
       <div class="tool-call-spinner"></div>
-      <span class="tool-call-name">${tool}</span>
+      <span class="tool-call-name"></span>
       <span class="tool-call-status">${t("tool.running", "running")}</span>
     </div>
-    ${description ? `<div class="tool-call-why">💡 ${description}</div>` : ""}
-    <div class="tool-call-body">${argsPreview}</div>
+    <div class="tool-call-body"></div>
   `;
+  card.querySelector(".tool-call-name")!.textContent = tool;
+  card.querySelector(".tool-call-body")!.textContent = argsPreview;
+  if (description) {
+    const why = document.createElement("div");
+    why.className = "tool-call-why";
+    why.textContent = `💡 ${description}`;
+    card.querySelector(".tool-call-status")!.insertAdjacentElement("afterend", why);
+  }
   container.appendChild(card);
   scrollToBottom();
   return id;
@@ -146,21 +163,14 @@ function addToolCard(tool: string, args: Record<string, unknown>, description?: 
 function updateToolCard(id: string, result: Record<string, unknown>): void {
   const card = document.getElementById(id);
   if (!card) return;
-  const header = card.querySelector(".tool-call-header")!;
-  const spinner = header.querySelector(".tool-call-spinner") as HTMLElement;
-  const status = header.querySelector(".tool-call-status") as HTMLElement;
+  const spinner = card.querySelector(".tool-call-spinner") as HTMLElement | null;
+  const status = card.querySelector(".tool-call-status") as HTMLElement | null;
+  if (!spinner || !status) return;
 
-  const hasError = result && result.error;
-  spinner.className = "tool-call-spinner";
+  const hasError = Boolean(result && result.error);
   spinner.style.display = "none";
-
-  if (hasError) {
-    status.className = "tool-call-status tool-call-error";
-    status.textContent = t("tool.error", "error");
-  } else {
-    status.className = "tool-call-status tool-call-done";
-    status.textContent = t("tool.done", "done");
-  }
+  status.className = `tool-call-status ${hasError ? "tool-call-error" : "tool-call-done"}`;
+  status.textContent = hasError ? t("tool.error", "error") : t("tool.done", "done");
 }
 
 function finalizeStreaming(text: string): void {
@@ -174,7 +184,7 @@ function finalizeStreaming(text: string): void {
     session.updatedAt = Date.now();
   }
 
-  const bubble = wrapper.querySelector("#streaming-bubble") as HTMLElement;
+  const bubble = wrapper.querySelector("#streaming-bubble") as HTMLElement | null;
   if (bubble) {
     bubble.innerHTML = renderMarkdown(text);
     bubble.id = "";
@@ -186,6 +196,15 @@ function finalizeStreaming(text: string): void {
   persistState();
 }
 
+function parseSseData<T>(dataStr: string): T {
+  try {
+    return JSON.parse(dataStr) as T;
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    throw new Error(`${t("chat.invalidSseData", "Invalid SSE data")}: ${detail}`);
+  }
+}
+
 export async function sendMessage(): Promise<void> {
   const text = messageInput.value.trim();
   if (!text || isSending) return;
@@ -195,14 +214,14 @@ export async function sendMessage(): Promise<void> {
   messageInput.value = "";
   messageInput.style.height = "auto";
 
-  const pendingImage = (window as any).__pendingImage as { data: string; mime: string; filename: string } | undefined;
+  const pendingImage = window.__pendingImage;
   const imgData = pendingImage?.data;
   const imgMime = pendingImage?.mime;
   clearImagePreview();
 
   appendMessage("user", text, imgData, imgMime);
 
-  const autoTitle = (document.getElementById("setting-auto-title") as HTMLInputElement)?.checked;
+  const autoTitle = (document.getElementById("setting-auto-title") as HTMLInputElement | null)?.checked;
   if (autoTitle !== false && /^Chat\s+\d+/.test(session.title)) {
     const title = text.slice(0, 50).replace(/\n/g, " ");
     session.title = title + (text.length > 50 ? "..." : "");
@@ -211,6 +230,7 @@ export async function sendMessage(): Promise<void> {
   }
 
   isSending = true;
+  activeStreamSessionId = session.id;
   emitOrb("send");
   sendBtn.disabled = true;
   stopBtn.classList.add("visible");
@@ -222,17 +242,20 @@ export async function sendMessage(): Promise<void> {
 
   const body: Record<string, unknown> = { message: text, session_id: session.id };
 
-  const providerSelect = document.getElementById("setting-provider") as HTMLSelectElement;
-  const modelSelect = document.getElementById("setting-model") as HTMLSelectElement;
-  const langSelect = document.getElementById("setting-language") as HTMLSelectElement;
+  const providerSelect = document.getElementById("setting-provider") as HTMLSelectElement | null;
+  const modelSelect = document.getElementById("setting-model") as HTMLSelectElement | null;
+  const langSelect = document.getElementById("setting-language") as HTMLSelectElement | null;
   if (providerSelect?.value) body.provider = providerSelect.value;
   if (modelSelect?.value) body.model = modelSelect.value;
   if (langSelect?.value) body.language = langSelect.value;
 
-  if (imgData && imgMime) {
+  if (imgData && imgMime && isSafeImageMime(imgMime)) {
     body.image_data = imgData;
     body.image_mime = imgMime;
   }
+
+  let streamErrorMessage = "";
+  let finished = false;
 
   try {
     const response = await apiFetch(`${API_BASE}/api/chat/stream`, {
@@ -247,13 +270,17 @@ export async function sendMessage(): Promise<void> {
     if (!response.ok) {
       throw new Error(`HTTP ${response.status}: ${response.statusText}`);
     }
+    if (!response.body) {
+      throw new Error(t("chat.errorUnknown", "Unknown error"));
+    }
 
     showStreamingUI();
-    const reader = response.body!.getReader();
+    const reader = response.body.getReader();
     const decoder = new TextDecoder();
     let buffer = "";
+    let cancelled = false;
 
-    while (true) {
+    streamLoop: while (true) {
       const { done, value } = await reader.read();
       if (done) break;
 
@@ -263,11 +290,10 @@ export async function sendMessage(): Promise<void> {
 
       for (const part of parts) {
         if (!part.trim()) continue;
-        const lines = part.split("\n");
         let eventType = "";
         let dataStr = "";
 
-        for (const line of lines) {
+        for (const line of part.split("\n")) {
           if (line.startsWith("event: ")) eventType = line.slice(7);
           else if (line.startsWith("data: ")) dataStr = line.slice(6);
         }
@@ -275,43 +301,56 @@ export async function sendMessage(): Promise<void> {
         if (!eventType || !dataStr) continue;
 
         if (eventType === "tool_start") {
-          const d = JSON.parse(dataStr);
+          const d = parseSseData<{ tool: string; args: Record<string, unknown>; description?: string }>(dataStr);
           emitOrb("tool_start", { tool: d.tool });
-          addToolCard(d.tool, d.args, d.description);
+          addToolCard(d.tool, d.args || {}, d.description);
         } else if (eventType === "tool_end") {
-          const d = JSON.parse(dataStr);
+          const d = parseSseData<{ result: Record<string, unknown> }>(dataStr);
           emitOrb("tool_end", { ok: !(d.result && d.result.error) });
-          const cards = document.querySelectorAll(".tool-call");
+          const cards = document.querySelectorAll<HTMLElement>(".tool-call");
           const lastCard = cards[cards.length - 1];
-          if (lastCard) updateToolCard(lastCard.id, d.result);
+          if (lastCard) updateToolCard(lastCard.id, d.result || {});
         } else if (eventType === "text") {
-          const chunk = JSON.parse(dataStr);
+          const chunk = parseSseData<string>(dataStr);
+          if (typeof chunk !== "string") {
+            throw new Error(t("chat.invalidSseData", "Invalid SSE data"));
+          }
           emitOrb("text", { chars: chunk.length });
           assistantText += chunk;
           const bubble = document.getElementById("streaming-bubble");
           if (bubble) bubble.textContent = assistantText;
           scrollToBottom();
+        } else if (eventType === "error") {
+          const d = parseSseData<{ message?: string }>(dataStr);
+          streamErrorMessage = typeof d.message === "string" ? d.message : t("chat.errorUnknown", "Unknown error");
+          emitOrb("error");
+        } else if (eventType === "cancelled") {
+          cancelled = true;
+          streamErrorMessage = t("chat.cancelled", "Execution cancelled");
+          emitOrb("stop");
         } else if (eventType === "done") {
           emitOrb("done");
-          finalizeStreaming(assistantText);
+          finalizeStreaming(assistantText || streamErrorMessage || (cancelled ? t("chat.cancelled", "Execution cancelled") : ""));
+          finished = true;
+          break streamLoop;
         }
       }
     }
 
-    if (assistantText) {
+    if (!finished && (assistantText || streamErrorMessage)) {
       emitOrb("done");
-      finalizeStreaming(assistantText);
+      finalizeStreaming(assistantText || streamErrorMessage);
     }
   } catch (error: unknown) {
     if (error instanceof DOMException && error.name === "AbortError") return;
     emitOrb("error");
     removeLoading();
-    const existing = document.getElementById("streaming-msg");
-    if (existing) existing.remove();
-    const msg = error instanceof Error ? error.message : "Error desconocido";
+    document.getElementById("streaming-msg")?.remove();
+    const msg = error instanceof Error ? error.message : t("chat.errorUnknown", "Unknown error");
     appendMessage("assistant", `${t("chat.errorPrefix", "⚠️ Error connecting to backend")}: ${msg}`);
   } finally {
     isSending = false;
+    activeStreamSessionId = null;
     sendBtn.disabled = false;
     stopBtn.classList.remove("visible");
     messageInput.focus();
@@ -320,27 +359,55 @@ export async function sendMessage(): Promise<void> {
 }
 
 export function stopExecution(): void {
-  if (streamAbortController) {
-    streamAbortController.abort();
-    streamAbortController = null;
+  const sessionId = activeStreamSessionId ?? getActiveSessionId();
+  if (sessionId) {
+    void apiDelete(`/api/v1/chat/stream/${encodeURIComponent(sessionId)}`);
   }
+  streamAbortController?.abort();
+  streamAbortController = null;
   emitOrb("stop");
   isSending = false;
+  activeStreamSessionId = null;
   sendBtn.disabled = false;
   stopBtn.classList.remove("visible");
   removeLoading();
-  const wrapper = document.getElementById("streaming-msg");
-  if (wrapper) wrapper.remove();
+  const hadStreamingUI = Boolean(document.getElementById("streaming-msg"));
+  document.getElementById("streaming-msg")?.remove();
+  if (hadStreamingUI) {
+    appendMessage("assistant", t("chat.cancelled", "Execution cancelled"));
+  }
 }
 
-function clearImagePreview(): void {
-  const container = document.getElementById("image-preview")!;
-  container.classList.add("hidden");
-  container.innerHTML = "";
-  delete (window as any).__pendingImage;
+export function clearImagePreview(): void {
+  const container = document.getElementById("image-preview");
+  if (container) {
+    container.classList.add("hidden");
+    container.innerHTML = "";
+  }
+  delete window.__pendingImage;
+}
+
+function isHighlightingEnabled(): boolean {
+  const el = document.getElementById("setting-syntax-highlighting") as HTMLInputElement | null;
+  return el?.checked !== false;
+}
+
+function highlightCodeBlocks(root: ParentNode): void {
+  if (!isHighlightingEnabled()) return;
+  root.querySelectorAll<HTMLElement>("pre code").forEach((code) => {
+    try {
+      hljs.highlightElement(code);
+    } catch (error) {
+      console.warn("No se pudo resaltar un bloque de código", error);
+    }
+  });
 }
 
 function renderMarkdown(text: string): string {
-  const raw = marked.parse(text) as string;
-  return sanitizeHtml(raw);
+  const raw = marked.parse(text, { gfm: true, breaks: true }) as string;
+  const clean = sanitizeHtml(raw);
+  const template = document.createElement("template");
+  template.innerHTML = clean;
+  highlightCodeBlocks(template.content);
+  return template.innerHTML;
 }

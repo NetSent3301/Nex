@@ -1,8 +1,9 @@
-import type { ProviderInfo } from "../types";
+import type { ProviderInfo, SettingsData } from "../types";
 import type { Locale } from "../i18n/locales";
-import { t, setLocale, applyTranslationsToDOM } from "../i18n/index";
+import { t, setLocale, applyTranslationsToDOM, getAllLocales } from "../i18n/index";
 import { API_BASE, apiFetch, apiGet, apiPost } from "./api";
 import { $, setSelect, setInput, setCheck } from "./ui";
+import { getMaxSessions } from "./history";
 import { resetSessions } from "./sessions";
 
 let currentProviders: ProviderInfo[] = [];
@@ -12,7 +13,7 @@ const VISUAL_KEYS = [
   "sidebar_width", "sidebar_visible", "font_size", "compact_mode",
 ] as const;
 
-const VISUAL_DEFAULTS: Record<string, any> = {
+const VISUAL_DEFAULTS: Record<string, unknown> = {
   theme: "dark",
   accent_color: "#6366f1",
   font_family: "'Inter', system-ui, -apple-system, sans-serif",
@@ -36,28 +37,31 @@ export function applyTheme(theme: string): void {
   }
 }
 
-export function applyVisualSettings(values?: Record<string, any>): void {
-  const cached: Record<string, any> = { ...VISUAL_DEFAULTS };
+export function applyVisualSettings(values?: Record<string, unknown>): void {
+  const cached: Record<string, unknown> = { ...VISUAL_DEFAULTS };
   for (const key of VISUAL_KEYS) {
     const raw = localStorage.getItem(`nex_setting_${key}`);
-    if (raw !== null) {
-      try { cached[key] = JSON.parse(raw); } catch { /* valor inválido */ }
+    if (raw === null) continue;
+    try {
+      cached[key] = JSON.parse(raw);
+    } catch {
+      console.warn(`Valor inválido para la preferencia ${key}`);
     }
   }
   const cfg = { ...cached, ...(values || {}) };
 
-  applyTheme(String(cfg.theme || "dark"));
-  if (cfg.accent_color && /^#[0-9a-fA-F]{6}$/.test(String(cfg.accent_color))) {
-    applyAccentColor(String(cfg.accent_color));
+  applyTheme(String(cfg.theme ?? "dark"));
+  if (typeof cfg.accent_color === "string" && /^#[0-9a-fA-F]{6}$/.test(cfg.accent_color)) {
+    applyAccentColor(cfg.accent_color);
   }
-  if (cfg.font_family) {
-    document.documentElement.style.setProperty("--font-family", String(cfg.font_family));
-    document.body.style.fontFamily = String(cfg.font_family);
+  if (typeof cfg.font_family === "string") {
+    document.documentElement.style.setProperty("--font-family", cfg.font_family);
+    document.body.style.fontFamily = cfg.font_family;
   }
-  if (cfg.interface_radius != null) {
+  if (typeof cfg.interface_radius === "number" && Number.isFinite(cfg.interface_radius)) {
     document.documentElement.style.setProperty("--interface-radius", `${cfg.interface_radius}px`);
   }
-  if (cfg.sidebar_width != null) {
+  if (typeof cfg.sidebar_width === "number" && Number.isFinite(cfg.sidebar_width)) {
     document.documentElement.style.setProperty("--sidebar-width", `${cfg.sidebar_width}px`);
   }
   const sidebar = document.getElementById("sidebar");
@@ -65,10 +69,36 @@ export function applyVisualSettings(values?: Record<string, any>): void {
   const visible = cfg.sidebar_visible !== false;
   if (sidebar) sidebar.style.display = visible ? "" : "none";
   if (handle) handle.style.display = visible ? "" : "none";
-  if (cfg.font_size != null) {
+  if (typeof cfg.font_size === "number" && Number.isFinite(cfg.font_size)) {
     document.documentElement.style.setProperty("--base-font-size", `${cfg.font_size}px`);
   }
   document.documentElement.classList.toggle("compact-mode", cfg.compact_mode === true);
+}
+
+function showError(error: unknown): void {
+  const detail = error instanceof Error ? error.message : String(error);
+  const message = detail || t("common.operationFailed", "The operation could not be completed");
+  window.alert(`${t("common.error", "Error")}: ${message}`);
+}
+
+function assertResponse(res: Response): void {
+  if (!res.ok) throw new Error(`HTTP ${res.status}: ${res.statusText}`);
+}
+
+function fillOptions(
+  select: HTMLSelectElement | null,
+  options: Array<{ value: string; label: string }>,
+  selected?: string,
+): void {
+  if (!select) return;
+  const nodes = options.map((option) => {
+    const node = document.createElement("option");
+    node.value = option.value;
+    node.textContent = option.label;
+    if (selected !== undefined && option.value === selected) node.selected = true;
+    return node;
+  });
+  select.replaceChildren(...nodes);
 }
 
 export function initSettings(): void {
@@ -142,8 +172,8 @@ export function initSettings(): void {
   document.getElementById("setting-orb-animation")?.addEventListener("change", (e) => {
     const on = (e.target as HTMLInputElement).checked;
     saveSetting("orb_animation", on);
-    (window as any).__nexOrb?.setEnabled(on);
-    (window as any).__miniOrb?.setEnabled(on);
+    window.__nexOrb?.setEnabled(on);
+    window.__miniOrb?.setEnabled(on);
   });
   document.getElementById("setting-accent-color")?.addEventListener("input", (e) => {
     applyAccentColor((e.target as HTMLInputElement).value);
@@ -178,7 +208,7 @@ export function initSettings(): void {
     saveSetting("scan_allowlist", (e.target as HTMLInputElement).value.trim());
   });
   document.getElementById("quick-reset-btn")?.addEventListener("click", async () => {
-    if (!confirm("Reset appearance to defaults?")) return;
+    if (!confirm(t("settings.generalTab.resetAppearanceConfirm", "Reset appearance to defaults?"))) return;
     applyAccentColor("#6366f1");
     const colorInput = document.getElementById("setting-accent-color") as HTMLInputElement;
     if (colorInput) colorInput.value = "#6366f1";
@@ -279,13 +309,16 @@ export function initSettings(): void {
   document.getElementById("export-settings-btn")?.addEventListener("click", async () => {
     try {
       const res = await apiFetch(`${API_BASE}/api/v1/settings/export`);
+      assertResponse(res);
       const data = await res.json();
       const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url; a.download = "nex-settings.json"; a.click();
-      URL.revokeObjectURL(url);
-    } catch {}
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (error) {
+      showError(error);
+    }
   });
   document.getElementById("import-settings-btn")?.addEventListener("click", () => {
     document.getElementById("import-file-input")?.click();
@@ -296,79 +329,101 @@ export function initSettings(): void {
     try {
       const text = await input.files[0].text();
       const data = JSON.parse(text);
-      await apiFetch(`${API_BASE}/api/v1/settings/import`, {
+      const res = await apiFetch(`${API_BASE}/api/v1/settings/import`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(data),
       });
-      loadAllSettings();
-    } catch {}
+      assertResponse(res);
+      await loadAllSettings();
+      window.alert(t("common.success", "Success"));
+    } catch (error) {
+      showError(error);
+    }
     input.value = "";
   });
   document.getElementById("clear-history-btn")?.addEventListener("click", async () => {
     if (!confirm(t("settings.dataTab.clearHistoryConfirm", "Clear all chat history? This action cannot be undone."))) return;
     try {
-      await apiFetch(`${API_BASE}/api/v1/clear-history`, { method: "POST" });
+      const res = await apiFetch(`${API_BASE}/api/v1/clear-history`, { method: "POST" });
+      assertResponse(res);
       localStorage.removeItem("nex_sessions");
       resetSessions();
-    } catch {}
+    } catch (error) {
+      showError(error);
+    }
   });
   document.getElementById("reset-settings-btn")?.addEventListener("click", async () => {
     if (!confirm(t("settings.dataTab.resetSettingsConfirm", "Reset all settings to defaults?"))) return;
     try {
-      await apiFetch(`${API_BASE}/api/v1/settings/reset`, { method: "POST" });
+      const res = await apiFetch(`${API_BASE}/api/v1/settings/reset`, { method: "POST" });
+      assertResponse(res);
       localStorage.removeItem("nex_interface_radius");
       document.documentElement.style.setProperty("--interface-radius", "12px");
       radiusSlider.value = "12";
       radiusValue.textContent = "12px";
-      const fontSizeSlider2 = document.getElementById("setting-font-size") as HTMLInputElement;
+      const fontSizeSlider2 = document.getElementById("setting-font-size") as HTMLInputElement | null;
       if (fontSizeSlider2) {
         fontSizeSlider2.value = "14";
-        document.getElementById("font-size-value")!.textContent = "14px";
+        const fontSizeValue = document.getElementById("font-size-value");
+        if (fontSizeValue) fontSizeValue.textContent = "14px";
       }
-      loadAllSettings();
-    } catch {}
+      await loadAllSettings();
+    } catch (error) {
+      showError(error);
+    }
   });
 }
 
 async function loadAllSettings(): Promise<void> {
-  const data = await apiGet<any>("/api/v1/settings");
-  if (data) applySettingsToUI(data);
+  try {
+    const data = await apiGet<SettingsData>("/api/v1/settings");
+    if (data) applySettingsToUI(data);
+  } catch (error) {
+    showError(error);
+  }
 }
 
-function applySettingsToUI(data: any): void {
-  applyVisualSettings(data);
+function applySettingsToUI(data: SettingsData): void {
+  applyVisualSettings(data as Record<string, unknown>);
   setSelect("setting-theme", data.theme);
+  if (data.language && getAllLocales().includes(data.language)) {
+    setLocale(data.language);
+    applyTranslationsToDOM();
+  }
   setSelect("setting-language", data.language);
 
-  if (data.font_size) {
-    const fs = document.getElementById("setting-font-size") as HTMLInputElement;
-    const fsv = document.getElementById("font-size-value") as HTMLElement;
-    if (fs) { fs.value = String(data.font_size); fsv.textContent = data.font_size + "px"; }
-    document.documentElement.style.setProperty("--base-font-size", data.font_size + "px");
+  if (typeof data.font_size === "number" && Number.isFinite(data.font_size)) {
+    const fs = document.getElementById("setting-font-size") as HTMLInputElement | null;
+    const fsv = document.getElementById("font-size-value");
+    if (fs) fs.value = String(data.font_size);
+    if (fsv) fsv.textContent = `${data.font_size}px`;
+    document.documentElement.style.setProperty("--base-font-size", `${data.font_size}px`);
   }
 
   const radiusSlider = $<HTMLInputElement>("setting-radius");
   const radiusValue = $<HTMLElement>("radius-value");
-  if (data.interface_radius != null) {
+  if (typeof data.interface_radius === "number" && Number.isFinite(data.interface_radius)) {
     radiusSlider.value = String(data.interface_radius);
-    radiusValue.textContent = data.interface_radius + "px";
-    document.documentElement.style.setProperty("--interface-radius", data.interface_radius + "px");
+    radiusValue.textContent = `${data.interface_radius}px`;
+    document.documentElement.style.setProperty("--interface-radius", `${data.interface_radius}px`);
     localStorage.setItem("nex_interface_radius", String(data.interface_radius));
   }
 
-  const animCheck = document.getElementById("setting-animations") as HTMLInputElement;
-  if (animCheck) animCheck.checked = data.animations_enabled !== false;
+  setCheck("setting-animations", data.animations_enabled !== false);
+  setCheck("setting-compact-mode", data.compact_mode);
 
-  if (data.temperature != null) {
-    const ts = document.getElementById("setting-temperature") as HTMLInputElement;
-    const tv = document.getElementById("temperature-value") as HTMLElement;
-    if (ts) { ts.value = String(data.temperature); tv.textContent = parseFloat(String(data.temperature)).toFixed(2); }
+  if (typeof data.temperature === "number" && Number.isFinite(data.temperature)) {
+    const ts = document.getElementById("setting-temperature") as HTMLInputElement | null;
+    const tv = document.getElementById("temperature-value");
+    if (ts) ts.value = String(data.temperature);
+    if (tv) tv.textContent = data.temperature.toFixed(2);
   }
-  if (data.top_p != null) {
-    const tp = document.getElementById("setting-top-p") as HTMLInputElement;
-    const tpv = document.getElementById("top-p-value") as HTMLElement;
-    if (tp) { tp.value = String(data.top_p); tpv.textContent = parseFloat(String(data.top_p)).toFixed(2); }
+  if (typeof data.top_p === "number" && Number.isFinite(data.top_p)) {
+    const tp = document.getElementById("setting-top-p") as HTMLInputElement | null;
+    const tpv = document.getElementById("top-p-value");
+    if (tp) tp.value = String(data.top_p);
+    if (tpv) tpv.textContent = data.top_p.toFixed(2);
   }
   setInput("setting-max-tokens", data.max_tokens);
   setSelect("setting-send-mode", data.send_mode);
@@ -376,41 +431,48 @@ function applySettingsToUI(data: any): void {
   setCheck("setting-timestamps", data.show_timestamps);
   setCheck("setting-syntax-highlighting", data.syntax_highlighting);
 
-  currentProviders = data.providers || [];
-  const provSelect = document.getElementById("setting-provider") as HTMLSelectElement;
+  currentProviders = data.providers ?? [];
+  const provSelect = document.getElementById("setting-provider") as HTMLSelectElement | null;
   if (provSelect) {
-    provSelect.innerHTML = currentProviders
-      .map((p: any) => `<option value="${p.name}" ${p.name === data.provider ? "selected" : ""}>${p.name}${p.models?.length ? ` (${p.models.length} modelos)` : ""}</option>`)
-      .join("");
-    const activeProv = currentProviders.find((p: any) => p.name === data.provider);
-    const models = activeProv?.models || [];
-    const modelSelect = document.getElementById("setting-model") as HTMLSelectElement;
-    if (modelSelect) {
-      if (models.length > 0) {
-        modelSelect.innerHTML = models.map((m: string) => `<option value="${m}" ${m === data.model ? "selected" : ""}>${m}</option>`).join("");
-      } else {
-        modelSelect.innerHTML = `<option value="${data.model}" selected>${data.model}</option>`;
-      }
-    }
+    fillOptions(
+      provSelect,
+      currentProviders.map((p) => ({
+        value: p.name,
+        label: p.models?.length
+          ? `${p.name} (${t("settings.providerTab.modelsCount", "{count} models").replace("{count}", String(p.models.length))})`
+          : p.name,
+      })),
+      data.provider,
+    );
+    const activeProv = currentProviders.find((p) => p.name === data.provider);
+    const models = activeProv?.models ?? [];
+    fillOptions(
+      document.getElementById("setting-model") as HTMLSelectElement | null,
+      models.length > 0
+        ? models.map((m) => ({ value: m, label: m }))
+        : data.model
+          ? [{ value: data.model, label: data.model }]
+          : [{ value: "", label: t("settings.providerTab.selectModel", "Select model") }],
+      data.model,
+    );
   }
 
-  loadOllamaModels();
+  void loadOllamaModels();
 
-  const urls = data.custom_api_urls || {};
-  setInput("setting-url-openai", urls.openai || "");
-  setInput("setting-url-ollama", urls.ollama || "");
+  const urls = data.custom_api_urls ?? {};
+  setInput("setting-url-openai", urls.openai ?? "");
+  setInput("setting-url-ollama", urls.ollama ?? "");
   setInput("setting-timeout", data.timeout ?? 60);
 
-  setInput("setting-max-sessions", data.max_sessions);
-  setCheck("setting-compact-mode", data.compact_mode);
+  setInput("setting-max-sessions", data.max_sessions ?? getMaxSessions());
   setCheck("setting-orb-animation", data.orb_animation);
   const orbOn = data.orb_animation !== false;
-  (window as any).__nexOrb?.setEnabled(orbOn);
-  (window as any).__miniOrb?.setEnabled(orbOn);
+  window.__nexOrb?.setEnabled(orbOn);
+  window.__miniOrb?.setEnabled(orbOn);
 
   if (data.accent_color) {
     applyAccentColor(data.accent_color);
-    const colorInput = document.getElementById("setting-accent-color") as HTMLInputElement;
+    const colorInput = document.getElementById("setting-accent-color") as HTMLInputElement | null;
     if (colorInput) colorInput.value = data.accent_color;
   }
   if (data.font_family) {
@@ -425,25 +487,24 @@ function applySettingsToUI(data: any): void {
   if (handleVis) handleVis.style.display = data.sidebar_visible !== false ? "" : "none";
   setCheck("setting-auto-title", data.auto_title !== false);
   setCheck("setting-confirm-delete", data.confirm_delete !== false);
-  if (data.sidebar_width) {
-    document.documentElement.style.setProperty("--sidebar-width", data.sidebar_width + "px");
+  if (typeof data.sidebar_width === "number" && Number.isFinite(data.sidebar_width)) {
+    document.documentElement.style.setProperty("--sidebar-width", `${data.sidebar_width}px`);
   }
 
-  const ctxSlider = document.getElementById("setting-context-size") as HTMLInputElement;
-  const ctxVal = document.getElementById("context-size-value") as HTMLElement;
-  if (ctxSlider && data.context_size != null) {
+  const ctxSlider = document.getElementById("setting-context-size") as HTMLInputElement | null;
+  const ctxVal = document.getElementById("context-size-value");
+  if (ctxSlider && typeof data.context_size === "number" && Number.isFinite(data.context_size)) {
     ctxSlider.value = String(data.context_size);
-    if (ctxVal) ctxVal.textContent = data.context_size + "k";
+    if (ctxVal) ctxVal.textContent = `${data.context_size}k`;
   }
 
-  const sp = document.getElementById("setting-system-prompt") as HTMLTextAreaElement;
+  const sp = document.getElementById("setting-system-prompt") as HTMLTextAreaElement | null;
   if (sp && data.system_prompt) sp.value = data.system_prompt;
   setInput("setting-max-tool-calls", data.max_tool_calls);
   setInput("setting-auto-save", data.auto_save_interval);
 
   setCheck("setting-explain-mode", data.explain_mode !== false);
-  const allowlistInput = document.getElementById("setting-scan-allowlist") as HTMLInputElement;
-  if (allowlistInput) allowlistInput.value = data.scan_allowlist || "127.0.0.1";
+  setInput("setting-scan-allowlist", data.scan_allowlist ?? "127.0.0.1");
 }
 
 function initSidebarDrag(): void {
@@ -476,55 +537,69 @@ function initSidebarDrag(): void {
 }
 
 async function loadOllamaModels(): Promise<void> {
-  const data = await apiGet<{ models: string[] }>("/api/v1/ollama/models");
-  if (!data) return;
-  const provSelect = document.getElementById("setting-provider") as HTMLSelectElement;
+  let data: { models: string[] } | null = null;
+  try {
+    data = await apiGet<{ models: string[] }>("/api/v1/ollama/models");
+  } catch (error) {
+    showError(error);
+    return;
+  }
+  if (!data?.models?.length) return;
+  const provSelect = document.getElementById("setting-provider") as HTMLSelectElement | null;
   if (!provSelect) return;
 
-  if (data.models?.length > 0) {
-    const existing = Array.from(provSelect.options).find((o) => o.value === "ollama");
-    if (!existing) {
-      const opt = document.createElement("option");
-      opt.value = "ollama";
-      opt.textContent = `ollama (${data.models.length} modelos locales)`;
-      provSelect.appendChild(opt);
-    }
+  if (!Array.from(provSelect.options).some((o) => o.value === "ollama")) {
+    const opt = document.createElement("option");
+    opt.value = "ollama";
+    opt.textContent = `ollama (${t("settings.providerTab.modelsCount", "{count} models").replace("{count}", String(data.models.length))})`;
+    provSelect.appendChild(opt);
   }
-  if (provSelect.value === "ollama" && data.models?.length) {
-    const modelSelect = document.getElementById("setting-model") as HTMLSelectElement;
-    if (modelSelect) {
-      modelSelect.innerHTML = data.models.map((m: string) => `<option value="${m}">${m}</option>`).join("");
-    }
+  if (provSelect.value === "ollama") {
+    const modelSelect = document.getElementById("setting-model") as HTMLSelectElement | null;
+    const selected = modelSelect?.value;
+    fillOptions(modelSelect, data.models.map((m) => ({ value: m, label: m })), selected);
   }
 }
 
 async function loadModelsForProvider(providerName: string): Promise<void> {
-  const modelSelect = document.getElementById("setting-model") as HTMLSelectElement;
+  const modelSelect = document.getElementById("setting-model") as HTMLSelectElement | null;
   if (!modelSelect) return;
 
   if (providerName === "ollama") {
-    const data = await apiGet<{ models: string[] }>("/api/v1/ollama/models");
-    if (data?.models?.length) {
-      modelSelect.innerHTML = data.models.map((m: string) => `<option value="${m}">${m}</option>`).join("");
+    let data: { models: string[] } | null = null;
+    try {
+      data = await apiGet<{ models: string[] }>("/api/v1/ollama/models");
+    } catch (error) {
+      showError(error);
       return;
     }
-    modelSelect.innerHTML = '<option value="">No hay modelos Ollama</option>';
+    fillOptions(
+      modelSelect,
+      data?.models?.length
+        ? data.models.map((m) => ({ value: m, label: m }))
+        : [{ value: "", label: t("settings.providerTab.noOllamaModels", "No Ollama models") }],
+    );
     return;
   }
 
   const provider = currentProviders.find((p) => p.name === providerName);
-  const models = provider?.models || [];
-  modelSelect.innerHTML = models.length > 0
-    ? models.map((m: string) => `<option value="${m}">${m}</option>`).join("")
-    : '<option value="">Seleccionar modelo</option>';
+  const models = provider?.models ?? [];
+  fillOptions(
+    modelSelect,
+    models.length > 0
+      ? models.map((m) => ({ value: m, label: m }))
+      : [{ value: "", label: t("settings.providerTab.selectModel", "Select model") }],
+  );
 }
 
-async function saveSetting(key: string, value: any): Promise<void> {
+async function saveSetting(key: string, value: unknown): Promise<void> {
   if ((VISUAL_KEYS as readonly string[]).includes(key)) {
     localStorage.setItem(`nex_setting_${key}`, JSON.stringify(value));
     applyVisualSettings();
   } else if (key === "language") {
     localStorage.setItem("nex_setting_language", JSON.stringify(value));
+  } else if (key === "max_sessions") {
+    localStorage.setItem("nex_setting_max_sessions", JSON.stringify(value));
   }
   await apiPost("/api/v1/settings", { [key]: value });
 }
@@ -543,22 +618,25 @@ async function saveApiKeys(): Promise<void> {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ api_keys: keys }),
     });
-    if (res.ok) {
-      const msg = document.getElementById("keys-saved-msg");
-      if (msg) { msg.style.display = "block"; setTimeout(() => { msg.style.display = "none"; }, 3000); }
-      for (const p of ["gemini", "openai", "anthropic", "deepseek"]) {
-        const input = document.getElementById(`key-${p}`) as HTMLInputElement;
-        if (input) input.value = "";
-      }
+    assertResponse(res);
+    const msg = document.getElementById("keys-saved-msg");
+    if (msg) { msg.style.display = "block"; setTimeout(() => { msg.style.display = "none"; }, 3000); }
+    for (const p of ["gemini", "openai", "anthropic", "deepseek"]) {
+      const input = document.getElementById(`key-${p}`) as HTMLInputElement | null;
+      if (input) input.value = "";
     }
-  } catch {}
+  } catch (error) {
+    showError(error);
+  }
 }
 
 function applyAccentColor(hex: string): void {
+  const match = /^#([0-9a-f]{6})$/i.exec(hex);
+  if (!match) return;
   document.documentElement.style.setProperty("--accent", hex);
-  const r = parseInt(hex.slice(1, 3), 16);
-  const g = parseInt(hex.slice(3, 5), 16);
-  const b = parseInt(hex.slice(5, 7), 16);
+  const r = parseInt(match[1].slice(0, 2), 16);
+  const g = parseInt(match[1].slice(2, 4), 16);
+  const b = parseInt(match[1].slice(4, 6), 16);
   document.documentElement.style.setProperty("--accent-rgb", `${r}, ${g}, ${b}`);
   const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
   let safeR = r, safeG = g, safeB = b;

@@ -4,7 +4,7 @@ let cachedToken: string | null = null;
 
 async function getToken(): Promise<string> {
   if (cachedToken !== null) return cachedToken;
-  const injected = (window as any).__NEX_TOKEN__ || localStorage.getItem("nex_api_token");
+  const injected = window.__NEX_TOKEN__ ?? localStorage.getItem("nex_api_token");
   if (injected) {
     cachedToken = String(injected);
     return cachedToken;

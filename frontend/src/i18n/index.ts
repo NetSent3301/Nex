@@ -1,5 +1,6 @@
 import { locales, localeList } from "./translations";
 import type { Locale, LocaleStrings, WelcomeEntry } from "./locales";
+import { sanitizeHtml } from "../renderer/ui";
 
 type NestedKeyOf<T> = T extends object
   ? { [K in keyof T]: K extends string
@@ -10,17 +11,18 @@ type NestedKeyOf<T> = T extends object
   }[keyof T]
   : never;
 
-type TranslationKey = NestedKeyOf<LocaleStrings>;
+export type TranslationKey = NestedKeyOf<LocaleStrings>;
 
 let currentLocale: Locale = "en";
 let currentStrings: LocaleStrings = locales.en;
 let changeListeners: Array<(locale: Locale) => void> = [];
 
-function resolveKey(obj: any, path: string): any {
-  return path.split(".").reduce((acc, part) => {
+function resolveKey(obj: unknown, path: string): unknown {
+  return path.split(".").reduce<unknown>((acc, part) => {
     if (acc == null) return undefined;
     if (Array.isArray(acc) && /^\d+$/.test(part)) return acc[parseInt(part)];
-    return acc[part];
+    if (typeof acc !== "object") return undefined;
+    return (acc as Record<string, unknown>)[part];
   }, obj);
 }
 
@@ -59,15 +61,18 @@ export function autoDetectLocale(): Locale {
     if (localeList.includes(lang)) return lang;
     const full = navigator.language?.toLowerCase() as Locale;
     if (localeList.includes(full)) return full;
-  } catch {}
+  } catch {
+    return "en";
+  }
   return "en";
 }
 
 export function setLocale(locale: Locale): void {
-  currentLocale = locale;
-  currentStrings = locales[locale] ?? locales.en;
-  document.documentElement.lang = locale;
-  changeListeners.forEach((fn) => fn(locale));
+  const resolved = localeList.includes(locale) ? locale : "en";
+  currentLocale = resolved;
+  currentStrings = locales[resolved] ?? locales.en;
+  document.documentElement.lang = resolved;
+  changeListeners.forEach((fn) => fn(resolved));
 }
 
 export function onLocaleChange(fn: (locale: Locale) => void): () => void {
@@ -85,7 +90,7 @@ export function applyTranslationsToDOM(): void {
     const value = resolveKey(currentStrings, key);
     if (typeof value === "string") {
       if (isHtml) {
-        el.innerHTML = value;
+        el.innerHTML = sanitizeHtml(value);
       } else {
         el.textContent = value;
       }
@@ -113,7 +118,9 @@ export function applyTranslationsToDOM(): void {
 
 export function initI18n(preferredLocale?: Locale): Locale {
   const detected = autoDetectLocale();
-  const initial = preferredLocale ?? detected;
+  const initial = preferredLocale && localeList.includes(preferredLocale)
+    ? preferredLocale
+    : detected;
   setLocale(initial);
   return initial;
 }

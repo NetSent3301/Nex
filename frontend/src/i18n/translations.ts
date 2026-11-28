@@ -17,6 +17,7 @@ const es: LocaleStrings = {
     confirm: "Confirmar",
     success: "Éxito",
     error: "Error",
+    operationFailed: "No se pudo completar la operación",
   },
   sidebar: {
     today: "Hoy",
@@ -26,6 +27,7 @@ const es: LocaleStrings = {
     noSessions: "Sin sesiones",
     rename: "Renombrar",
     delete: "Eliminar",
+    deleteConfirm: '¿Eliminar "{title}"?',
     newSession: "Nueva Sesión",
     workspace: "Workspace",
   },
@@ -41,6 +43,13 @@ const es: LocaleStrings = {
     sendMessage: "Enviar mensaje",
     errorPrefix: "⚠️ Error al conectar con el backend",
     errorConnecting: "Error al conectar con el backend:",
+    errorUnknown: "Error desconocido",
+    invalidSseData: "Datos SSE inválidos",
+    cancelled: "Ejecución cancelada",
+    defaultSessionTitle: "Chat 1 - General",
+    newSessionTitle: "Chat",
+    imageAlt: "imagen adjunta",
+    removeImage: "Quitar imagen",
   },
   tool: {
     running: "ejecutando",
@@ -85,6 +94,7 @@ const es: LocaleStrings = {
     provider: "Proveedor",
     keys: "API Keys",
     system: "Sistema",
+    security: "Seguridad",
     data: "Datos",
     appearance: "Apariencia",
     generalTab: {
@@ -104,6 +114,7 @@ const es: LocaleStrings = {
       fontFamily: "Tipografía",
       sidebarVisible: "Barra lateral visible",
       resetAppearance: "⚠ Resetear apariencia",
+      resetAppearanceConfirm: "¿Restablecer la apariencia a los valores predeterminados?",
     },
     chatTab: {
       behavior: "Comportamiento del chat",
@@ -131,6 +142,9 @@ const es: LocaleStrings = {
       ollamaUrl: "Ollama API",
       timeout: "Timeout (seg)",
       timeoutDesc: "Tiempo máximo de espera por respuesta",
+      noOllamaModels: "No hay modelos Ollama",
+      selectModel: "Seleccionar modelo",
+      modelsCount: "{count} modelos",
     },
     keysTab: {
       title: "API Keys",
@@ -150,6 +164,14 @@ const es: LocaleStrings = {
       maxSessionsDesc: "Número máximo de sesiones guardadas",
       contextSize: "Tamaño de contexto",
       contextSizeDesc: "Ventana de contexto del modelo",
+    },
+    securityTab: {
+      explainer: "💬 Modo explicador",
+      explainerDesc: "Nex explica por qué usa cada herramienta antes de ejecutarla.",
+      explainMode: "Explicar cada acción",
+      scanScope: "🎯 Alcance del escaneo",
+      scanScopeDesc: "IPs/CIDRs autorizados para port_scan (separados por coma). Ej: 192.168.1.0/24,10.0.0.5",
+      allowlist: "Lista de escaneo",
     },
     dataTab: {
       title: "Gestión de datos",
@@ -179,6 +201,7 @@ const es: LocaleStrings = {
   fileAttach: {
     dropImage: "Suelta la imagen aquí",
     files: "Archivos",
+    unsupportedImage: "Formato de imagen no compatible. Usa PNG, JPEG, GIF o WebP.",
   },
 };
 
@@ -199,6 +222,7 @@ const en: LocaleStrings = {
     confirm: "Confirm",
     success: "Success",
     error: "Error",
+    operationFailed: "The operation could not be completed",
   },
   sidebar: {
     today: "Today",
@@ -208,6 +232,7 @@ const en: LocaleStrings = {
     noSessions: "No sessions",
     rename: "Rename",
     delete: "Delete",
+    deleteConfirm: 'Delete "{title}"?',
     newSession: "New Session",
     workspace: "Workspace",
   },
@@ -223,6 +248,13 @@ const en: LocaleStrings = {
     sendMessage: "Send message",
     errorPrefix: "⚠️ Error connecting to backend",
     errorConnecting: "Error connecting to backend:",
+    errorUnknown: "Unknown error",
+    invalidSseData: "Invalid SSE data",
+    cancelled: "Execution cancelled",
+    defaultSessionTitle: "Chat 1 - General",
+    newSessionTitle: "Chat",
+    imageAlt: "attached image",
+    removeImage: "Remove image",
   },
   tool: {
     running: "running",
@@ -267,6 +299,7 @@ const en: LocaleStrings = {
     provider: "Provider",
     keys: "API Keys",
     system: "System",
+    security: "Security",
     data: "Data",
     appearance: "Appearance",
     generalTab: {
@@ -286,6 +319,7 @@ const en: LocaleStrings = {
       fontFamily: "Font family",
       sidebarVisible: "Sidebar visible",
       resetAppearance: "⚠ Reset appearance",
+      resetAppearanceConfirm: "Reset appearance to defaults?",
     },
     chatTab: {
       behavior: "Chat behavior",
@@ -313,6 +347,9 @@ const en: LocaleStrings = {
       ollamaUrl: "Ollama API",
       timeout: "Timeout (sec)",
       timeoutDesc: "Maximum wait time for response",
+      noOllamaModels: "No Ollama models",
+      selectModel: "Select model",
+      modelsCount: "{count} models",
     },
     keysTab: {
       title: "API Keys",
@@ -332,6 +369,14 @@ const en: LocaleStrings = {
       maxSessionsDesc: "Maximum number of saved sessions",
       contextSize: "Context size",
       contextSizeDesc: "Model context window",
+    },
+    securityTab: {
+      explainer: "💬 Explainer mode",
+      explainerDesc: "Nex explains why it uses each tool before running it.",
+      explainMode: "Explain every action",
+      scanScope: "🎯 Scan scope",
+      scanScopeDesc: "Allowed IPs/CIDRs for port_scan (comma-separated). E.g. 192.168.1.0/24,10.0.0.5",
+      allowlist: "Scan allowlist",
     },
     dataTab: {
       title: "Data management",
@@ -361,6 +406,7 @@ const en: LocaleStrings = {
   fileAttach: {
     dropImage: "Drop image here",
     files: "Files",
+    unsupportedImage: "Unsupported image format. Use PNG, JPEG, GIF or WebP.",
   },
 };
 
@@ -381,6 +427,7 @@ const fr: LocaleStrings = {
     confirm: "Confirmer",
     success: "Succès",
     error: "Erreur",
+    operationFailed: "L'opération n'a pas pu être terminée",
   },
   sidebar: {
     today: "Aujourd'hui",
@@ -390,6 +437,7 @@ const fr: LocaleStrings = {
     noSessions: "Aucune session",
     rename: "Renommer",
     delete: "Supprimer",
+    deleteConfirm: 'Supprimer « {title} » ?',
     newSession: "Nouvelle session",
     workspace: "Espace de travail",
   },
@@ -405,6 +453,13 @@ const fr: LocaleStrings = {
     sendMessage: "Envoyer",
     errorPrefix: "⚠️ Erreur de connexion au backend",
     errorConnecting: "Erreur de connexion au backend :",
+    errorUnknown: "Erreur inconnue",
+    invalidSseData: "Données SSE invalides",
+    cancelled: "Exécution annulée",
+    defaultSessionTitle: "Chat 1 - Général",
+    newSessionTitle: "Chat",
+    imageAlt: "image jointe",
+    removeImage: "Retirer l'image",
   },
   tool: {
     running: "en cours",
@@ -449,6 +504,7 @@ const fr: LocaleStrings = {
     provider: "Fournisseur",
     keys: "Clés API",
     system: "Système",
+    security: "Sécurité",
     data: "Données",
     appearance: "Apparence",
     generalTab: {
@@ -468,6 +524,7 @@ const fr: LocaleStrings = {
       fontFamily: "Police",
       sidebarVisible: "Barre latérale visible",
       resetAppearance: "⚠ Réinitialiser l'apparence",
+      resetAppearanceConfirm: "Réinitialiser l'apparence aux valeurs par défaut ?",
     },
     chatTab: {
       behavior: "Comportement du chat",
@@ -495,6 +552,9 @@ const fr: LocaleStrings = {
       ollamaUrl: "API Ollama",
       timeout: "Délai (sec)",
       timeoutDesc: "Temps d'attente max pour une réponse",
+      noOllamaModels: "Aucun modèle Ollama",
+      selectModel: "Sélectionner un modèle",
+      modelsCount: "{count} modèles",
     },
     keysTab: {
       title: "Clés API",
@@ -514,6 +574,14 @@ const fr: LocaleStrings = {
       maxSessionsDesc: "Nombre maximum de sessions sauvegardées",
       contextSize: "Taille du contexte",
       contextSizeDesc: "Fenêtre de contexte du modèle",
+    },
+    securityTab: {
+      explainer: "💬 Mode explicatif",
+      explainerDesc: "Nex explique pourquoi il utilise chaque outil avant de l'exécuter.",
+      explainMode: "Expliquer chaque action",
+      scanScope: "🎯 Portée de l'analyse",
+      scanScopeDesc: "IPs/CIDRs autorisés pour port_scan (séparés par des virgules). Ex : 192.168.1.0/24,10.0.0.5",
+      allowlist: "Liste d'analyse",
     },
     dataTab: {
       title: "Gestion des données",
@@ -543,6 +611,7 @@ const fr: LocaleStrings = {
   fileAttach: {
     dropImage: "Déposez l'image ici",
     files: "Fichiers",
+    unsupportedImage: "Format d'image non pris en charge. Utilisez PNG, JPEG, GIF ou WebP.",
   },
 };
 
@@ -563,6 +632,7 @@ const pt: LocaleStrings = {
     confirm: "Confirmar",
     success: "Sucesso",
     error: "Erro",
+    operationFailed: "Não foi possível concluir a operação",
   },
   sidebar: {
     today: "Hoje",
@@ -572,6 +642,7 @@ const pt: LocaleStrings = {
     noSessions: "Sem sessões",
     rename: "Renomear",
     delete: "Excluir",
+    deleteConfirm: 'Excluir "{title}"?',
     newSession: "Nova Sessão",
     workspace: "Workspace",
   },
@@ -587,6 +658,13 @@ const pt: LocaleStrings = {
     sendMessage: "Enviar mensagem",
     errorPrefix: "⚠️ Erro ao conectar ao backend",
     errorConnecting: "Erro ao conectar ao backend:",
+    errorUnknown: "Erro desconhecido",
+    invalidSseData: "Dados SSE inválidos",
+    cancelled: "Execução cancelada",
+    defaultSessionTitle: "Chat 1 - Geral",
+    newSessionTitle: "Chat",
+    imageAlt: "imagem anexada",
+    removeImage: "Remover imagem",
   },
   tool: {
     running: "executando",
@@ -631,6 +709,7 @@ const pt: LocaleStrings = {
     provider: "Provedor",
     keys: "Chaves API",
     system: "Sistema",
+    security: "Segurança",
     data: "Dados",
     appearance: "Aparência",
     generalTab: {
@@ -650,6 +729,7 @@ const pt: LocaleStrings = {
       fontFamily: "Fonte",
       sidebarVisible: "Barra lateral visível",
       resetAppearance: "⚠ Reiniciar aparência",
+      resetAppearanceConfirm: "Restaurar a aparência para os padrões?",
     },
     chatTab: {
       behavior: "Comportamento do chat",
@@ -677,6 +757,9 @@ const pt: LocaleStrings = {
       ollamaUrl: "API Ollama",
       timeout: "Timeout (seg)",
       timeoutDesc: "Tempo máximo de espera",
+      noOllamaModels: "Nenhum modelo Ollama",
+      selectModel: "Selecionar modelo",
+      modelsCount: "{count} modelos",
     },
     keysTab: {
       title: "Chaves API",
@@ -696,6 +779,14 @@ const pt: LocaleStrings = {
       maxSessionsDesc: "Número máximo de sessões salvas",
       contextSize: "Tamanho do contexto",
       contextSizeDesc: "Janela de contexto do modelo",
+    },
+    securityTab: {
+      explainer: "💬 Modo explicativo",
+      explainerDesc: "O Nex explica por que usa cada ferramenta antes de executá-la.",
+      explainMode: "Explicar cada ação",
+      scanScope: "🎯 Escopo da varredura",
+      scanScopeDesc: "IPs/CIDRs autorizados para port_scan (separados por vírgula). Ex: 192.168.1.0/24,10.0.0.5",
+      allowlist: "Lista de varredura",
     },
     dataTab: {
       title: "Gerenciamento de dados",
@@ -725,6 +816,7 @@ const pt: LocaleStrings = {
   fileAttach: {
     dropImage: "Solte a imagem aqui",
     files: "Arquivos",
+    unsupportedImage: "Formato de imagem não suportado. Use PNG, JPEG, GIF ou WebP.",
   },
 };
 
@@ -745,6 +837,7 @@ const de: LocaleStrings = {
     confirm: "Bestätigen",
     success: "Erfolg",
     error: "Fehler",
+    operationFailed: "Der Vorgang konnte nicht abgeschlossen werden",
   },
   sidebar: {
     today: "Heute",
@@ -754,6 +847,7 @@ const de: LocaleStrings = {
     noSessions: "Keine Sitzungen",
     rename: "Umbenennen",
     delete: "Löschen",
+    deleteConfirm: '"{title}" löschen?',
     newSession: "Neue Sitzung",
     workspace: "Arbeitsbereich",
   },
@@ -769,6 +863,13 @@ const de: LocaleStrings = {
     sendMessage: "Nachricht senden",
     errorPrefix: "⚠️ Fehler bei der Verbindung zum Backend",
     errorConnecting: "Fehler bei der Verbindung zum Backend:",
+    errorUnknown: "Unbekannter Fehler",
+    invalidSseData: "Ungültige SSE-Daten",
+    cancelled: "Ausführung abgebrochen",
+    defaultSessionTitle: "Chat 1 - Allgemein",
+    newSessionTitle: "Chat",
+    imageAlt: "angehängtes Bild",
+    removeImage: "Bild entfernen",
   },
   tool: {
     running: "ausführend",
@@ -813,6 +914,7 @@ const de: LocaleStrings = {
     provider: "Anbieter",
     keys: "API-Schlüssel",
     system: "System",
+    security: "Sicherheit",
     data: "Daten",
     appearance: "Erscheinungsbild",
     generalTab: {
@@ -832,6 +934,7 @@ const de: LocaleStrings = {
       fontFamily: "Schriftart",
       sidebarVisible: "Seitenleiste sichtbar",
       resetAppearance: "⚠ Aussehen zurücksetzen",
+      resetAppearanceConfirm: "Aussehen auf Standard zurücksetzen?",
     },
     chatTab: {
       behavior: "Chat-Verhalten",
@@ -859,6 +962,9 @@ const de: LocaleStrings = {
       ollamaUrl: "Ollama-API",
       timeout: "Timeout (Sek.)",
       timeoutDesc: "Maximale Wartezeit für Antwort",
+      noOllamaModels: "Keine Ollama-Modelle",
+      selectModel: "Modell auswählen",
+      modelsCount: "{count} Modelle",
     },
     keysTab: {
       title: "API-Schlüssel",
@@ -878,6 +984,14 @@ const de: LocaleStrings = {
       maxSessionsDesc: "Maximale Anzahl gespeicherter Sitzungen",
       contextSize: "Kontextgröße",
       contextSizeDesc: "Modell-Kontextfenster",
+    },
+    securityTab: {
+      explainer: "💬 Erklärungsmodus",
+      explainerDesc: "Nex erklärt, warum es jedes Werkzeug vor der Ausführung verwendet.",
+      explainMode: "Jede Aktion erklären",
+      scanScope: "🎯 Scan-Bereich",
+      scanScopeDesc: "Zulässige IPs/CIDRs für port_scan (durch Komma getrennt). Z. B. 192.168.1.0/24,10.0.0.5",
+      allowlist: "Scan-Liste",
     },
     dataTab: {
       title: "Datenverwaltung",
@@ -907,6 +1021,7 @@ const de: LocaleStrings = {
   fileAttach: {
     dropImage: "Bild hier ablegen",
     files: "Dateien",
+    unsupportedImage: "Nicht unterstütztes Bildformat. PNG, JPEG, GIF oder WebP verwenden.",
   },
 };
 

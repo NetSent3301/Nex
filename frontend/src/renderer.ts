@@ -1,16 +1,22 @@
 import { loadSessions } from "./renderer/history";
-import { t, getRandomWelcomeEntry, initI18n, applyTranslationsToDOM } from "./i18n/index";
+import {
+  t, getRandomWelcomeEntry, initI18n, applyTranslationsToDOM, onLocaleChange,
+} from "./i18n/index";
+import type { TranslationKey } from "./i18n/index";
 import type { Locale } from "./i18n/locales";
+import type { SystemMetrics } from "./types";
 
-import { $, escapeHtml } from "./renderer/ui";
+import { $, isSafeImageMime } from "./renderer/ui";
 import { API_BASE, apiFetch } from "./renderer/api";
 import { initSettings, applyVisualSettings } from "./renderer/settings";
 import {
-  setSessions, getActiveSession,
+  setSessions, getActiveSession, getActiveSessionId,
   createSession, addSession, deleteSession, renameSession,
   switchSession, renderSidebar, updateMainView, onActiveSessionChange,
 } from "./renderer/sessions";
-import { sendMessage, stopExecution, renderMessages, appendMessage } from "./renderer/chat";
+import {
+  sendMessage, stopExecution, renderMessages, appendMessage, clearImagePreview,
+} from "./renderer/chat";
 import { openSpotlight, closeSpotlight, renderSpotlightList } from "./renderer/spotlight";
 import { OrbEngine, emitOrb } from "./renderer/orb-engine";
 
@@ -87,7 +93,7 @@ function initPlasma(): void {
   if (canvas) {
     const orb = new OrbEngine(canvas, { mode: "full" });
     orb.start();
-    (window as any).__nexOrb = orb;
+    window.__nexOrb = orb;
   }
 }
 
@@ -96,27 +102,32 @@ let metricsInterval: number | null = null;
 
 async function fetchMetrics(): Promise<void> {
   try {
-    const res = await apiFetch(`${API_BASE}/api/v1/metrics`);
+    const sessionId = getActiveSessionId();
+    const query = sessionId ? `?session_id=${encodeURIComponent(sessionId)}` : "";
+    const res = await apiFetch(`${API_BASE}/api/v1/metrics${query}`);
     if (!res.ok) return;
-    const data: any = await res.json();
+    const data = await res.json() as SystemMetrics;
     const memPct = Math.min(data.memory, 100);
-    memoryBar.style.width = memPct + "%";
-    memoryValue.textContent = memPct + "%";
+    memoryBar.style.width = `${memPct}%`;
+    memoryValue.textContent = `${memPct}%`;
     const ctxPct = Math.min(data.context_buffer, 100);
-    contextBar.style.width = ctxPct + "%";
-    contextValue.textContent = ctxPct + "%";
+    contextBar.style.width = `${ctxPct}%`;
+    contextValue.textContent = `${ctxPct}%`;
     const online = data.agent_status === "online";
     if (miniOrb) {
       if (online) miniOrb.setState("idle", { sticky: true });
       else miniOrb.setState("error", { sticky: true });
     }
     agentRing.setAttribute("stroke", online ? "#22c55e" : "#ef4444");
-    agentStatus.textContent = online ? "Online" : data.agent_status === "busy" ? "Ocupado" : "Offline";
+    agentStatus.textContent = online
+      ? t("metrics.online", "Online")
+      : data.agent_status === "busy" ? t("metrics.busy", "Busy") : t("metrics.offline", "Offline");
     agentStatus.className = `agent-state ${online ? "text-green-400/70" : "text-red-400/70"}`;
     const cpuPct = Math.min(data.cpu, 100);
     const ringOffset = 72.2 - (72.2 * cpuPct) / 100;
     agentRing.style.strokeDashoffset = String(ringOffset);
-  } catch {
+  } catch (error) {
+    console.warn("No se pudieron cargar las métricas", error);
     if (miniOrb) miniOrb.setState("error", { sticky: true });
   }
 }
@@ -134,24 +145,14 @@ async function initWorkspace(): Promise<void> {
       const data: { path: string } = await res.json();
       workspacePathEl.textContent = data.path || "—";
     }
-  } catch {
+  } catch (error) {
+    console.warn("No se pudo cargar el workspace", error);
     workspacePathEl.textContent = "—";
   }
 }
 
 // ── FILE ATTACH ──
-function uploadImage(file: File): Promise<void> {
-  return new Promise((resolve) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      const result = reader.result as string;
-      const b64 = result.split(",")[1];
-      setImagePreview(b64, file.type, file.name);
-      resolve();
-    };
-    reader.readAsDataURL(file);
-  });
-}
+const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 
 function initFileAttach(): void {
   attachBtn.addEventListener("click", () => fileInput.click());
@@ -175,31 +176,38 @@ function initFileAttach(): void {
 }
 
 function setImagePreview(data: string, mime: string, filename: string): void {
-  const container = document.getElementById("image-preview")!;
-  container.innerHTML = `
-    <div class="preview-thumb">
-      <img src="data:${mime};base64,${data}" alt="${escapeHtml(filename)}" />
-      <button class="remove-preview" title="Quitar imagen">&times;</button>
-    </div>
-  `;
+  const container = document.getElementById("image-preview");
+  if (!container) return;
+  const img = document.createElement("img");
+  img.src = `data:${mime};base64,${data}`;
+  img.alt = filename;
+  const remove = document.createElement("button");
+  remove.className = "remove-preview";
+  remove.type = "button";
+  remove.title = t("chat.removeImage", "Remove image");
+  remove.textContent = "×";
+  remove.addEventListener("click", clearImagePreview);
+  const thumb = document.createElement("div");
+  thumb.className = "preview-thumb";
+  thumb.append(img, remove);
+  container.replaceChildren(thumb);
   container.classList.remove("hidden");
-  container.querySelector(".remove-preview")!.addEventListener("click", clearImagePreview);
-  (window as any).__pendingImage = { data, mime, filename };
-}
-
-function clearImagePreview(): void {
-  const container = document.getElementById("image-preview")!;
-  container.classList.add("hidden");
-  container.innerHTML = "";
-  delete (window as any).__pendingImage;
+  window.__pendingImage = { data, mime, filename };
 }
 
 function handleImageFile(file: File): void {
+  if (!isSafeImageMime(file.type) || file.size > MAX_IMAGE_BYTES) {
+    window.alert(t("fileAttach.unsupportedImage", "Unsupported image format."));
+    return;
+  }
   const reader = new FileReader();
   reader.onload = () => {
     const result = reader.result as string;
     const b64 = result.split(",")[1];
-    setImagePreview(b64, file.type, file.name);
+    if (b64) setImagePreview(b64, file.type, file.name);
+  };
+  reader.onerror = () => {
+    window.alert(t("common.operationFailed", "The operation could not be completed"));
   };
   reader.readAsDataURL(file);
 }
@@ -240,7 +248,9 @@ document.addEventListener("DOMContentLoaded", () => {
   try {
     const raw = localStorage.getItem("nex_setting_language");
     if (raw) savedLang = JSON.parse(raw) as Locale;
-  } catch { /* idioma guardado inválido */ }
+  } catch (error) {
+    console.warn("Idioma guardado inválido", error);
+  }
   initI18n(savedLang);
   applyTranslationsToDOM();
   applyVisualSettings();
@@ -249,12 +259,23 @@ document.addEventListener("DOMContentLoaded", () => {
   if (saved && saved.sessions.length > 0) {
     setSessions(saved.sessions, saved.activeId ?? saved.sessions[0].id);
   } else {
-    const defaultSession = createSession("Chat 1 - General");
+    const defaultSession = createSession(t("chat.defaultSessionTitle", "Chat 1 - General"));
     setSessions([defaultSession], defaultSession.id);
   }
   onActiveSessionChange(() => {
     updateMainView();
     renderMessages();
+  });
+  onLocaleChange(() => {
+    applyTranslationsToDOM();
+    renderSidebar();
+    renderMessages();
+    const welcome = document.getElementById("welcome-screen");
+    if (welcome && welcome.style.display !== "none") {
+      if (welcomeTypingTimer) clearTimeout(welcomeTypingTimer);
+      typeWelcomeMessage(getRandomWelcomeEntry());
+    }
+    if (miniOrb) fetchMetrics();
   });
 
   initWelcome();
@@ -263,7 +284,7 @@ document.addEventListener("DOMContentLoaded", () => {
   if (miniCanvas) {
     miniOrb = new OrbEngine(miniCanvas, { mode: "mini" });
     miniOrb.start();
-    (window as any).__miniOrb = miniOrb;
+    window.__miniOrb = miniOrb;
   }
   initSettings();
   initMetrics();
@@ -309,7 +330,7 @@ document.addEventListener("DOMContentLoaded", () => {
       if (pre) {
         navigator.clipboard.writeText(pre.innerText).then(() => {
           const orig = copyCodeBtn.textContent;
-          copyCodeBtn.textContent = "Copiado!";
+          copyCodeBtn.textContent = t("chat.copied", "Copied!");
           copyCodeBtn.classList.add("copied");
           setTimeout(() => { copyCodeBtn.textContent = orig; copyCodeBtn.classList.remove("copied"); }, 2000);
         });
@@ -321,7 +342,8 @@ document.addEventListener("DOMContentLoaded", () => {
     const btn = (e.target as HTMLElement).closest(".quick-action-btn") as HTMLElement | null;
     if (!btn) return;
     if (btn.dataset.action === "settings") { settingsTrigger.click(); return; }
-    const hint = t(`welcome.quickActions.${btn.dataset.action}Hint` as any, "");
+    const action = btn.dataset.action?.replace(/-([a-z])/g, (_, c: string) => c.toUpperCase()) ?? "";
+    const hint = t(`welcome.quickActions.${action}Hint` as TranslationKey, "");
     if (hint) { messageInput.value = hint; messageInput.dispatchEvent(new Event("input")); messageInput.focus(); }
   });
 

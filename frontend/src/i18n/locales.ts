@@ -22,6 +22,7 @@ export interface LocaleStrings {
     confirm: string;
     success: string;
     error: string;
+    operationFailed: string;
   };
   sidebar: {
     today: string;
@@ -31,6 +32,7 @@ export interface LocaleStrings {
     noSessions: string;
     rename: string;
     delete: string;
+    deleteConfirm: string;
     newSession: string;
     workspace: string;
   };
@@ -46,6 +48,13 @@ export interface LocaleStrings {
     sendMessage: string;
     errorPrefix: string;
     errorConnecting: string;
+    errorUnknown: string;
+    invalidSseData: string;
+    cancelled: string;
+    defaultSessionTitle: string;
+    newSessionTitle: string;
+    imageAlt: string;
+    removeImage: string;
   };
   tool: {
     running: string;
@@ -74,6 +83,7 @@ export interface LocaleStrings {
     provider: string;
     keys: string;
     system: string;
+    security: string;
     data: string;
     appearance: string;
     generalTab: {
@@ -93,6 +103,7 @@ export interface LocaleStrings {
       fontFamily: string;
       sidebarVisible: string;
       resetAppearance: string;
+      resetAppearanceConfirm: string;
     };
     chatTab: {
       behavior: string;
@@ -120,6 +131,9 @@ export interface LocaleStrings {
       ollamaUrl: string;
       timeout: string;
       timeoutDesc: string;
+      noOllamaModels: string;
+      selectModel: string;
+      modelsCount: string;
     };
     keysTab: {
       title: string;
@@ -139,6 +153,14 @@ export interface LocaleStrings {
       maxSessionsDesc: string;
       contextSize: string;
       contextSizeDesc: string;
+    };
+    securityTab: {
+      explainer: string;
+      explainerDesc: string;
+      explainMode: string;
+      scanScope: string;
+      scanScopeDesc: string;
+      allowlist: string;
     };
     dataTab: {
       title: string;
@@ -168,6 +190,7 @@ export interface LocaleStrings {
   fileAttach: {
     dropImage: string;
     files: string;
+    unsupportedImage: string;
   };
 }
 

@@ -1,6 +1,6 @@
 import type { ChatSession, SessionGroup, Message } from "../types";
 import { t } from "../i18n/index";
-import { saveSessions } from "./history";
+import { getMaxSessions, saveSessions } from "./history";
 import { $, generateId, escapeHtml } from "./ui";
 import { apiDelete } from "./api";
 
@@ -87,7 +87,7 @@ export function getActiveSessionId(): string {
 }
 
 export function resetSessions(): void {
-  const def = createSession("Chat 1 - General");
+  const def = createSession(t("chat.defaultSessionTitle", "Chat 1 - General"));
   sessions = [def];
   activeSessionId = def.id;
   renderSidebar();
@@ -99,7 +99,7 @@ export function createSession(title?: string): ChatSession {
   const now = Date.now();
   return {
     id: generateId(),
-    title: title || `Chat ${sessions.length + 1}`,
+    title: title || `${t("chat.newSessionTitle", "Chat")} ${sessions.length + 1}`,
     messages: [],
     createdAt: now,
     updatedAt: now,
@@ -108,6 +108,12 @@ export function createSession(title?: string): ChatSession {
 
 export function addSession(session: ChatSession): void {
   sessions.push(session);
+  const max = getMaxSessions();
+  if (sessions.length > max) {
+    const removable = sessions.findIndex((s) => s.id !== activeSessionId && s.id !== session.id);
+    if (removable !== -1) sessions.splice(removable, 1);
+    else sessions.splice(0, sessions.length - max);
+  }
   switchSession(session.id);
 }
 
@@ -123,14 +129,15 @@ export function deleteSession(id: string): void {
   const confirmDel = (document.getElementById("setting-confirm-delete") as HTMLInputElement)?.checked;
   if (confirmDel !== false) {
     const session = sessions.find((s) => s.id === id);
-    const title = session?.title || "this session";
-    if (!confirm(`Delete "${title}"?`)) return;
+    const title = session?.title || t("chat.newSessionTitle", "Chat");
+    const message = t("sidebar.deleteConfirm", 'Delete "{title}"?').replace("{title}", title);
+    if (!confirm(message)) return;
   }
   const index = sessions.findIndex((s) => s.id === id);
   if (index === -1) return;
   sessions.splice(index, 1);
   if (sessions.length === 0) {
-    const def = createSession("Chat 1 - General");
+    const def = createSession(t("chat.defaultSessionTitle", "Chat 1 - General"));
     sessions = [def];
     activeSessionId = def.id;
   } else if (activeSessionId === id) {
@@ -194,10 +201,10 @@ export function renderSidebar(): void {
           <span class="flex-1 truncate session-title">${escapeHtml(s.title)}</span>
           <span class="text-[10px] font-medium ${active ? "accent-text-40" : "text-white/15"}">${s.messages.length}</span>
           <div class="hover-actions">
-            <button class="session-action-btn rename-btn" data-id="${s.id}" title="Renombrar">
+            <button class="session-action-btn rename-btn" data-id="${s.id}" title="${escapeHtml(t("common.rename", "Rename"))}">
               <svg class="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 3a2.85 2.85 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/></svg>
             </button>
-            <button class="session-action-btn danger delete-btn" data-id="${s.id}" title="Eliminar">
+            <button class="session-action-btn danger delete-btn" data-id="${s.id}" title="${escapeHtml(t("common.delete", "Delete"))}">
               <svg class="w-3 h-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
             </button>
           </div>
